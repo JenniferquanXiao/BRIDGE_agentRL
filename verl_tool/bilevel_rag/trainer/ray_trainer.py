@@ -1,0 +1,460 @@
+"""Independent PPO trainer with bilevel RAG eta updates inserted."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from copy import deepcopy
+from pprint import pprint
+
+import numpy as np
+import ray
+import torch
+from omegaconf import OmegaConf
+from tqdm import tqdm
+
+import verl.experimental.agent_loop
+import verl.trainer.ppo.ray_trainer
+import verl.workers.rollout.vllm_rollout.vllm_async_server
+from verl import DataProto
+from verl.protocol import pad_dataproto_to_divisor, unpad_dataproto
+from verl.trainer.ppo.core_algos import AdvantageEstimator, agg_loss
+from verl.trainer.ppo.ray_trainer import (
+    AbstractCurriculumSampler,
+    Role,
+    RolloutSkip,
+    apply_kl_penalty,
+    compute_advantage,
+    compute_response_mask,
+)
+from verl.utils.checkpoint.checkpoint_manager import should_save_ckpt_esi
+from verl.utils.debug import marked_timer
+from verl.utils.metric import reduce_metrics
+from verl.utils.tracking import Tracking
+
+from verl_tool.agent_loop import AgentLoopManager as _DefaultAgentLoopManager
+from verl_tool.bilevel_rag.agent_loop import AgentLoopManager as BilevelAgentLoopManager
+from verl_tool.bilevel_rag.agent_loop import VerlToolAgentLoop as _BilevelLoopRegistration
+from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+from verl_tool.bilevel_rag.rag.events import extract_bilevel_events, build_likelihood_rows
+from verl_tool.bilevel_rag.rag.retrieval_audit import write_retrieval_audit
+from verl_tool.trainer.ppo.metric_util import compute_data_metrics, process_validation_metrics
+from verl_tool.trainer.ppo.ray_trainer import AgentRayPPOTrainer
+from verl_tool.trainer.ppo.reward import compute_reward, compute_reward_async
+from verl_tool.workers.rollout.vllm_rollout.vllm_async_server import VerlToolvLLMHttpServer
+
+_ = _BilevelLoopRegistration
+verl.experimental.agent_loop.AgentLoopManager = BilevelAgentLoopManager
+verl.trainer.ppo.ray_trainer.compute_reward = compute_reward
+verl.trainer.ppo.ray_trainer.compute_reward_async = compute_reward_async
+verl.trainer.ppo.ray_trainer.compute_data_metrics = compute_data_metrics
+verl.trainer.ppo.ray_trainer.process_validation_metrics = process_validation_metrics
+verl.workers.rollout.vllm_rollout.vllm_async_server.vLLMHttpServer = VerlToolvLLMHttpServer
+
+
+class BilevelRayPPOTrainer(AgentRayPPOTrainer):
+    """verl-tool PPO trainer plus a single LoRA eta update."""
+
+    def _ensure_eta_manager(self) -> BilevelEtaManager:
+        if not hasattr(self, "_bilevel_eta_manager"):
+            self._bilevel_eta_manager = BilevelEtaManager(self.config)
+        return self._bilevel_eta_manager
+
+    def _bilevel_max_length(self) -> int:
+        cfg = self.config.get("bilevel_rag", {})
+        if cfg.get("max_likelihood_length") is not None:
+            return int(cfg.max_likelihood_length)
+        rollout = self.config.actor_rollout_ref.rollout
+        max_model_len = rollout.get("max_model_len")
+        return int(max_model_len or (rollout.prompt_length + rollout.response_length))
+
+    def _compute_theta_logp_rows(self, events) -> torch.Tensor:
+        rows = build_likelihood_rows(events)
+        if not rows["event_ids"]:
+            return torch.empty(0)
+        proto = DataProto.from_dict(
+            tensors={},
+            non_tensors={key: np.array(value, dtype=object) for key, value in rows.items()},
+            meta_info={
+                "temperature": float(self.config.actor_rollout_ref.rollout.temperature),
+                "max_length": self._bilevel_max_length(),
+                "micro_batch_size": int(self.config.get("bilevel_rag", {}).get("theta_likelihood_micro_batch_size", 1)),
+            },
+        )
+        proto, pad_size = pad_dataproto_to_divisor(proto, self.actor_rollout_wg.world_size)
+        out = self.actor_rollout_wg.compute_bilevel_logp(proto)
+        out = unpad_dataproto(out, pad_size)
+        return out.batch["bilevel_logp"].detach().cpu().float()
+
+    def _maybe_write_retrieval_audit(self, events, global_step: int, is_last_step: bool) -> dict[str, float]:
+        cfg = self.config.get("bilevel_rag", {})
+        audit_dir = cfg.get("retrieval_audit_dir")
+        audit_freq = int(cfg.get("retrieval_audit_freq", 0) or 0)
+        if not audit_dir or audit_freq <= 0:
+            return {}
+        if not (is_last_step or global_step % audit_freq == 0):
+            return {}
+
+        path = os.path.join(str(audit_dir), f"global_step_{global_step}.jsonl")
+        try:
+            written = write_retrieval_audit(
+                events,
+                path,
+                global_step=global_step,
+                max_events=int(cfg.get("retrieval_audit_max_events", 0) or 0),
+                content_chars=int(cfg.get("retrieval_audit_content_chars", 2048)),
+                prefix_chars=int(cfg.get("retrieval_audit_prefix_chars", 1024)),
+            )
+        except Exception as exc:
+            print(f"Warning: failed to write bilevel retrieval audit at step {global_step}: {exc}")
+            return {"bilevel/retrieval_audit_failed": 1.0}
+
+        print(f"Wrote bilevel retrieval audit: {path} ({written} events)")
+        return {"bilevel/retrieval_audit_events": float(written)}
+
+    def _run_bilevel_updates(self, batch: DataProto, global_step: int, is_last_step: bool):
+        events = extract_bilevel_events(
+            batch,
+            max_gold_answers=int(self.config.get("bilevel_rag", {}).get("max_gold_answers", 4)),
+        )
+        if not events:
+            return {}, batch
+
+        metrics = self._maybe_write_retrieval_audit(events, global_step, is_last_step)
+        eta_manager = self._ensure_eta_manager()
+        interval = eta_manager.eta_update_interval(global_step)
+        if not eta_manager.should_update(global_step):
+            metrics.update({
+                "bilevel/num_events": float(len(events)),
+                "bilevel/eta_update_skipped": 1.0,
+                "bilevel/eta_update_interval": float(interval),
+            })
+            return metrics, batch
+
+        theta_logp_rows = self._compute_theta_logp_rows(events)
+        result = eta_manager.update(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
+        metrics.update(result.metrics)
+        return metrics, batch
+
+
+    def _checkpoint_root_dir(self) -> str:
+        checkpoint_folder = self.config.trainer.default_local_dir
+        if not os.path.isabs(checkpoint_folder):
+            checkpoint_folder = os.path.join(os.getcwd(), checkpoint_folder)
+        return checkpoint_folder
+
+    def _global_step_checkpoint_dir(self, global_step: int | None = None) -> str:
+        step = self.global_steps if global_step is None else global_step
+        return os.path.join(self._checkpoint_root_dir(), f"global_step_{step}")
+
+    def _loaded_global_step_checkpoint_dir(self) -> str:
+        if self.config.trainer.resume_mode == "resume_path" and self.config.trainer.resume_from_path:
+            checkpoint_folder = str(self.config.trainer.resume_from_path)
+            if not os.path.isabs(checkpoint_folder):
+                checkpoint_folder = os.path.join(os.getcwd(), checkpoint_folder)
+            return checkpoint_folder
+        return self._global_step_checkpoint_dir(self.global_steps)
+
+    def _load_bilevel_eta_checkpoint_if_resumed(self) -> None:
+        if self.global_steps <= 0:
+            return
+        global_step_dir = self._loaded_global_step_checkpoint_dir()
+        eta_manager = self._ensure_eta_manager()
+        metadata = eta_manager.load_checkpoint(global_step_dir)
+        if metadata.get("global_step") is not None and int(metadata["global_step"]) != int(self.global_steps):
+            raise ValueError(
+                f"Bilevel eta checkpoint step {metadata['global_step']} does not match trainer step {self.global_steps}"
+            )
+        eta_manager.save_runtime_and_maybe_checkpoint(global_step=self.global_steps, is_last_step=False)
+        print(f"Loaded bilevel eta checkpoint from {os.path.join(global_step_dir, 'bilevel_eta')}")
+
+    def _save_checkpoint(self):
+        from verl.utils.fs import local_mkdir_safe
+
+        local_global_step_folder = self._global_step_checkpoint_dir(self.global_steps)
+        print(f"local_global_step_folder: {local_global_step_folder}")
+
+        actor_local_path = os.path.join(local_global_step_folder, "actor")
+        actor_remote_path = (
+            None
+            if self.config.trainer.default_hdfs_dir is None
+            else os.path.join(self.config.trainer.default_hdfs_dir, f"global_step_{self.global_steps}", "actor")
+        )
+
+        remove_previous_ckpt_in_save = self.config.trainer.get("remove_previous_ckpt_in_save", False)
+        if remove_previous_ckpt_in_save:
+            print(
+                "Warning: remove_previous_ckpt_in_save is deprecated,"
+                + " set max_actor_ckpt_to_keep=1 and max_critic_ckpt_to_keep=1 instead"
+            )
+        max_actor_ckpt_to_keep = (
+            self.config.trainer.get("max_actor_ckpt_to_keep", None) if not remove_previous_ckpt_in_save else 1
+        )
+        max_critic_ckpt_to_keep = (
+            self.config.trainer.get("max_critic_ckpt_to_keep", None) if not remove_previous_ckpt_in_save else 1
+        )
+
+        self.actor_rollout_wg.save_checkpoint(
+            actor_local_path, actor_remote_path, self.global_steps, max_ckpt_to_keep=max_actor_ckpt_to_keep
+        )
+
+        if self.use_critic:
+            critic_local_path = os.path.join(local_global_step_folder, str(Role.Critic))
+            critic_remote_path = (
+                None
+                if self.config.trainer.default_hdfs_dir is None
+                else os.path.join(self.config.trainer.default_hdfs_dir, f"global_step_{self.global_steps}", str(Role.Critic))
+            )
+            self.critic_wg.save_checkpoint(
+                critic_local_path, critic_remote_path, self.global_steps, max_ckpt_to_keep=max_critic_ckpt_to_keep
+            )
+
+        local_mkdir_safe(local_global_step_folder)
+        dataloader_local_path = os.path.join(local_global_step_folder, "data.pt")
+        torch.save(self.train_dataloader.state_dict(), dataloader_local_path)
+
+        eta_root = self._ensure_eta_manager().save_checkpoint(
+            local_global_step_folder, global_step=self.global_steps
+        )
+        print(f"bilevel_eta_checkpoint_folder: {eta_root}")
+
+        latest_path = os.path.join(self._checkpoint_root_dir(), "latest_checkpointed_iteration.txt")
+        tmp_latest_path = latest_path + ".tmp"
+        with open(tmp_latest_path, "w", encoding="utf-8") as f:
+            f.write(str(self.global_steps))
+        os.replace(tmp_latest_path, latest_path)
+
+    def fit(self):
+        logger = Tracking(
+            project_name=self.config.trainer.project_name,
+            experiment_name=self.config.trainer.experiment_name,
+            default_backend=self.config.trainer.logger,
+            config=OmegaConf.to_container(self.config, resolve=True),
+        )
+
+        self.global_steps = 0
+        self._load_checkpoint()
+        self._load_bilevel_eta_checkpoint_if_resumed()
+
+        if self.val_reward_fn is not None and self.config.trainer.get("val_before_train", True):
+            val_metrics = self._validate()
+            assert val_metrics, f"{val_metrics=}"
+            pprint(f"Initial validation metrics: {val_metrics}")
+            logger.log(data=val_metrics, step=self.global_steps)
+            if self.config.trainer.get("val_only", False):
+                return
+
+        if self.config.actor_rollout_ref.rollout.get("skip_rollout", False):
+            rollout_skip = RolloutSkip(self.config, self.actor_rollout_wg)
+            rollout_skip.wrap_generate_sequences()
+
+        progress_bar = tqdm(total=self.total_training_steps, initial=self.global_steps, desc="Training Progress")
+        self.global_steps += 1
+        last_val_metrics = None
+        self.max_steps_duration = 0
+        prev_step_profile = False
+        curr_step_profile = (
+            self.global_steps in self.config.global_profiler.steps
+            if self.config.global_profiler.steps is not None
+            else False
+        )
+        next_step_profile = False
+
+        for epoch in range(self.config.trainer.total_epochs):
+            for batch_dict in self.train_dataloader:
+                metrics = {}
+                timing_raw = {}
+
+                with marked_timer("start_profile", timing_raw):
+                    self._start_profiling(
+                        not prev_step_profile and curr_step_profile
+                        if self.config.global_profiler.profile_continuous_steps
+                        else curr_step_profile
+                    )
+                batch: DataProto = DataProto.from_single_dict(batch_dict)
+                batch.non_tensor_batch["uid"] = np.array([str(uuid.uuid4()) for _ in range(len(batch.batch))], dtype=object)
+                gen_batch = self._get_gen_batch(batch)
+                gen_batch.meta_info["global_steps"] = self.global_steps
+                gen_batch_output = gen_batch.repeat(
+                    repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True
+                )
+                is_last_step = self.global_steps >= self.total_training_steps
+
+                with marked_timer("step", timing_raw):
+                    with marked_timer("gen", timing_raw, color="red"):
+                        if not self.async_rollout_mode:
+                            gen_batch_output = self.actor_rollout_wg.generate_sequences(gen_batch_output)
+                        else:
+                            gen_batch_output = self.async_rollout_manager.generate_sequences(gen_batch_output)
+                        timing_raw.update(gen_batch_output.meta_info["timing"])
+                        gen_batch_output.meta_info.pop("timing", None)
+
+                    if self.config.algorithm.adv_estimator == AdvantageEstimator.REMAX:
+                        if self.reward_fn is None:
+                            raise ValueError("A reward_fn is required for REMAX advantage estimation.")
+                        with marked_timer("gen_max", timing_raw, color="purple"):
+                            gen_baseline_batch = deepcopy(gen_batch)
+                            gen_baseline_batch.meta_info["do_sample"] = False
+                            if not self.async_rollout_mode:
+                                gen_baseline_output = self.actor_rollout_wg.generate_sequences(gen_baseline_batch)
+                            else:
+                                gen_baseline_output = self.async_rollout_manager.generate_sequences(gen_baseline_batch)
+                            batch = batch.union(gen_baseline_output)
+                            rm_scores = None
+                            if self.use_rm and "rm_scores" not in batch.batch.keys():
+                                rm_scores = self.rm_wg.compute_rm_score(batch)
+                                batch = batch.union(rm_scores)
+                            reward_baseline_tensor, _ = compute_reward(batch, self.reward_fn)
+                            reward_baseline_tensor = reward_baseline_tensor.sum(dim=-1)
+                            keys_to_pop = set(gen_baseline_output.batch.keys())
+                            if rm_scores is not None:
+                                keys_to_pop.update(rm_scores.batch.keys())
+                            batch.pop(batch_keys=list(keys_to_pop))
+                            batch.batch["reward_baselines"] = reward_baseline_tensor
+                            del rm_scores, gen_baseline_batch, gen_baseline_output
+
+                    batch = batch.repeat(repeat_times=self.config.actor_rollout_ref.rollout.n, interleave=True)
+                    batch = batch.union(gen_batch_output)
+                    if "response_mask" not in batch.batch.keys():
+                        batch.batch["response_mask"] = compute_response_mask(batch)
+                    if self.config.trainer.balance_batch:
+                        self._balance_batch(batch, metrics=metrics)
+                    batch.meta_info["global_token_num"] = torch.sum(batch.batch["attention_mask"], dim=-1).tolist()
+
+                    with marked_timer("reward", timing_raw, color="yellow"):
+                        if self.use_rm and "rm_scores" not in batch.batch.keys():
+                            reward_tensor = self.rm_wg.compute_rm_score(batch)
+                            batch = batch.union(reward_tensor)
+                        if self.config.reward_model.launch_reward_fn_async:
+                            future_reward = compute_reward_async.remote(data=batch, config=self.config, tokenizer=self.tokenizer)
+                        else:
+                            reward_tensor, reward_extra_infos_dict = compute_reward(batch, self.reward_fn)
+
+                    with marked_timer("old_log_prob", timing_raw, color="blue"):
+                        old_log_prob = self.actor_rollout_wg.compute_log_prob(batch)
+                        entropys = old_log_prob.batch["entropys"]
+                        entropy_agg = agg_loss(
+                            loss_mat=entropys,
+                            loss_mask=batch.batch["response_mask"],
+                            loss_agg_mode=self.config.actor_rollout_ref.actor.loss_agg_mode,
+                        )
+                        metrics.update({"actor/entropy": entropy_agg.detach().item()})
+                        old_log_prob.batch.pop("entropys")
+                        batch = batch.union(old_log_prob)
+
+                    if self.use_reference_policy:
+                        with marked_timer(str(Role.RefPolicy), timing_raw, color="olive"):
+                            if not self.ref_in_actor:
+                                ref_log_prob = self.ref_policy_wg.compute_ref_log_prob(batch)
+                            else:
+                                ref_log_prob = self.actor_rollout_wg.compute_ref_log_prob(batch)
+                            batch = batch.union(ref_log_prob)
+
+                    if self.use_critic:
+                        with marked_timer("values", timing_raw, color="cyan"):
+                            values = self.critic_wg.compute_values(batch)
+                            batch = batch.union(values)
+
+                    with marked_timer("adv", timing_raw, color="brown"):
+                        if self.config.reward_model.launch_reward_fn_async:
+                            reward_tensor, reward_extra_infos_dict = ray.get(future_reward)
+                        batch.batch["token_level_scores"] = reward_tensor
+                        if reward_extra_infos_dict:
+                            batch.non_tensor_batch.update({k: np.array(v, dtype=object) for k, v in reward_extra_infos_dict.items()})
+                        if self.config.algorithm.use_kl_in_reward:
+                            batch, kl_metrics = apply_kl_penalty(
+                                batch, kl_ctrl=self.kl_ctrl_in_reward, kl_penalty=self.config.algorithm.kl_penalty
+                            )
+                            metrics.update(kl_metrics)
+                        else:
+                            batch.batch["token_level_rewards"] = batch.batch["token_level_scores"]
+                        batch, is_metrics = self.compute_rollout_importance_weights_and_add_to_batch(batch)
+                        metrics.update(is_metrics)
+                        batch = compute_advantage(
+                            batch,
+                            adv_estimator=self.config.algorithm.adv_estimator,
+                            gamma=self.config.algorithm.gamma,
+                            lam=self.config.algorithm.lam,
+                            num_repeat=self.config.actor_rollout_ref.rollout.n,
+                            norm_adv_by_std_in_grpo=self.config.algorithm.get("norm_adv_by_std_in_grpo", True),
+                            config=self.config.algorithm,
+                        )
+
+                    with marked_timer("bilevel_eta", timing_raw, color="purple"):
+                        bilevel_metrics, batch = self._run_bilevel_updates(batch, self.global_steps, is_last_step)
+                        metrics.update(bilevel_metrics)
+
+                    if self.use_critic:
+                        with marked_timer("update_critic", timing_raw, color="pink"):
+                            critic_output = self.critic_wg.update_critic(batch)
+                        metrics.update(reduce_metrics(critic_output.meta_info["metrics"]))
+
+                    if self.config.trainer.critic_warmup <= self.global_steps:
+                        with marked_timer("update_actor", timing_raw, color="red"):
+                            batch.meta_info["multi_turn"] = self.config.actor_rollout_ref.rollout.multi_turn.enable
+                            actor_output = self.actor_rollout_wg.update_actor(batch)
+                        metrics.update(reduce_metrics(actor_output.meta_info["metrics"]))
+
+                    rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+                    if rollout_data_dir:
+                        self._log_rollout_data(batch, reward_extra_infos_dict, timing_raw, rollout_data_dir)
+
+                if (
+                    self.val_reward_fn is not None
+                    and self.config.trainer.test_freq > 0
+                    and (is_last_step or self.global_steps % self.config.trainer.test_freq == 0)
+                ):
+                    with marked_timer("testing", timing_raw, color="green"):
+                        val_metrics: dict = self._validate()
+                        if is_last_step:
+                            last_val_metrics = val_metrics
+                    metrics.update(val_metrics)
+
+                esi_close_to_expiration = should_save_ckpt_esi(
+                    max_steps_duration=self.max_steps_duration,
+                    redundant_time=self.config.trainer.esi_redundant_time,
+                )
+                if self.config.trainer.save_freq > 0 and (
+                    is_last_step or self.global_steps % self.config.trainer.save_freq == 0 or esi_close_to_expiration
+                ):
+                    if esi_close_to_expiration:
+                        print("Force saving checkpoint: ESI instance expiration approaching.")
+                    with marked_timer("save_checkpoint", timing_raw, color="green"):
+                        self._save_checkpoint()
+
+                with marked_timer("stop_profile", timing_raw):
+                    next_step_profile = (
+                        self.global_steps + 1 in self.config.global_profiler.steps
+                        if self.config.global_profiler.steps is not None
+                        else False
+                    )
+                    self._stop_profiling(
+                        curr_step_profile and not next_step_profile
+                        if self.config.global_profiler.profile_continuous_steps
+                        else curr_step_profile
+                    )
+                    prev_step_profile = curr_step_profile
+                    curr_step_profile = next_step_profile
+
+                steps_duration = timing_raw["step"]
+                self.max_steps_duration = max(self.max_steps_duration, steps_duration)
+                metrics.update({"training/global_step": self.global_steps, "training/epoch": epoch})
+                metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic))
+                from verl.trainer.ppo.metric_utils import compute_throughout_metrics, compute_timing_metrics
+
+                metrics.update(compute_timing_metrics(batch=batch, timing_raw=timing_raw))
+                metrics.update(
+                    compute_throughout_metrics(
+                        batch=batch, timing_raw=timing_raw, n_gpus=self.resource_pool_manager.get_n_gpus()
+                    )
+                )
+                if isinstance(self.train_dataloader.sampler, AbstractCurriculumSampler):
+                    self.train_dataloader.sampler.update(batch=batch)
+                logger.log(data=metrics, step=self.global_steps)
+                progress_bar.update(1)
+                self.global_steps += 1
+                if is_last_step:
+                    pprint(f"Final validation metrics: {last_val_metrics}")
+                    progress_bar.close()
+                    return
+

@@ -16,6 +16,7 @@
 # Adapted from https://github.com/PeterGriffinJin/Search-R1/blob/main/search_r1/search/retrieval_server.py
 
 import argparse
+import os
 import json
 import warnings
 from typing import Optional
@@ -412,4 +413,4 @@ if __name__ == "__main__":
     retriever = get_retriever(config)
 
     # 3) Launch the server. By default, it listens on http://127.0.0.1:8000
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("RETRIEVER_PORT", "8001")), log_level="warning")

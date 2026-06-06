@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3}
+export PYTHONUNBUFFERED=1
+export NCCL_DEBUG=${NCCL_DEBUG:-INFO}
+export VLLM_USE_V1=${VLLM_USE_V1:-1}
+
+model_name=${MODEL_NAME:-/ephemeral/quan/models/Qwen2.5-3B}
+train_data=${TRAIN_DATA:-./data/search_r1/training_data/train.parquet}
+val_data=${VAL_DATA:-./data/search_r1/training_data/test.parquet}
+index_file=${INDEX_FILE:-./data/search_r1/retriever_index/e5_Flat.index}
+corpus_file=${CORPUS_FILE:-./data/search_r1/retriever_index/wiki-18.jsonl}
+retriever_model=${RETRIEVER_MODEL:-/ephemeral/quan/models/e5-base-v2}
+runtime_root=${BILEVEL_RUNTIME_ROOT:-/ephemeral/verl-tool/bilevel-rag}
+topk=${TOPK:-3}
+rl_alg=${RL_ALG:-grpo}
+rollout_n=${ROLLOUT_N:-16}
+train_batch_size=${TRAIN_BATCH_SIZE:-512}
+val_batch_size=${VAL_BATCH_SIZE:-2048}
+ppo_mini_batch_size=${PPO_MINI_BATCH_SIZE:-64}
+ppo_micro_batch_size_per_gpu=${PPO_MICRO_BATCH_SIZE_PER_GPU:-1}
+logprob_micro_batch_size_per_gpu=${LOGPROB_MICRO_BATCH_SIZE_PER_GPU:-8}
+max_prompt_length=${MAX_PROMPT_LENGTH:-4096}
+max_response_length=${MAX_RESPONSE_LENGTH:-4096}
+max_obs_length=${MAX_OBS_LENGTH:-1024}
+max_action_length=${MAX_ACTION_LENGTH:-2048}
+max_turns=${MAX_TURNS:-2}
+max_num_seqs=${MAX_NUM_SEQS:-512}
+agent_num_workers=${AGENT_NUM_WORKERS:-8}
+total_epochs=${TOTAL_EPOCHS:-15}
+total_training_steps=${TOTAL_TRAINING_STEPS:-50}
+resume_mode=${RESUME_MODE:-auto}
+resume_from_path=${RESUME_FROM_PATH:-null}
+val_before_train=${VAL_BEFORE_TRAIN:-False}
+trainer_logger=${TRAINER_LOGGER:-["console","wandb"]}
+save_freq=${SAVE_FREQ:-50}
+test_freq=${TEST_FREQ:-50}
+adapter_save_freq=${ADAPTER_SAVE_FREQ:-20}
+gpu_memory_utilization=${GPU_MEMORY_UTILIZATION:-0.6}
+actor_lr=${ACTOR_LR:-1e-6}
+critic_lr=${CRITIC_LR:-1e-5}
+eta_lr=${ETA_LR:-1e-5}
+eta_rl_weight=${ETA_RL_WEIGHT:-0.5}
+eta_update_stage_steps=${ETA_UPDATE_STAGE_STEPS:-[25,100]}
+eta_update_intervals=${ETA_UPDATE_INTERVALS:-[2,4,8]}
+kl_loss_coef=${KL_LOSS_COEF:-0.0001}
+kl_coef=${KL_COEF:-0}
+temperature=${TEMPERATURE:-1.0}
+top_p=${TOP_P:-1.0}
+additional_eos_token_ids=${ADDITIONAL_EOS_TOKEN_IDS:-[151645]}
+enable_mtrl=${ENABLE_MTRL:-False}
+project_name=${PROJECT_NAME:-search_r1_qa_em_bilevel}
+experiment_name=${EXPERIMENT_NAME:-bilevel-searchr1-scale-${rl_alg}-n${rollout_n}-b${train_batch_size}-topk${topk}}
+default_local_dir=${DEFAULT_LOCAL_DIR:-/ephemeral/quan/checkpoints/bilevel_rag/${experiment_name}}
+validation_data_dir=${VALIDATION_DATA_DIR:-/ephemeral/quan/trajectory_dumps/bilevel_rag/${experiment_name}/validation}
+retrieval_audit_dir=${RETRIEVAL_AUDIT_DIR:-/ephemeral/quan/trajectory_dumps/bilevel_rag/${experiment_name}/retrieval_audit}
+retrieval_audit_freq=${RETRIEVAL_AUDIT_FREQ:-25}
+retrieval_audit_max_events=${RETRIEVAL_AUDIT_MAX_EVENTS:-0}
+retrieval_audit_content_chars=${RETRIEVAL_AUDIT_CONTENT_CHARS:-2048}
+retrieval_audit_prefix_chars=${RETRIEVAL_AUDIT_PREFIX_CHARS:-1024}
+ray_tmpdir=${RAY_TMPDIR:-/ephemeral/quan/tmp/ray}
+retrieval_use_fp16=${BILEVEL_RETRIEVAL_USE_FP16:-false}
+theta_likelihood_micro_batch_size=${THETA_LIKELIHOOD_MICRO_BATCH_SIZE:-16}
+max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-2048}
+if [[ -z "${N_GPUS_PER_NODE:-}" ]]; then
+  if [[ "${CUDA_VISIBLE_DEVICES}" == *","* ]]; then
+    n_gpus_per_node=$(python - <<'PY_COUNT'
+import os
+visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+print(len([x for x in visible.split(",") if x.strip()]))
+PY_COUNT
+)
+  elif [[ -n "${CUDA_VISIBLE_DEVICES}" ]]; then
+    n_gpus_per_node=1
+  else
+    n_gpus_per_node=4
+  fi
+else
+  n_gpus_per_node=${N_GPUS_PER_NODE}
+fi
+
+
+retriever_host=${RETRIEVER_HOST:-0.0.0.0}
+retriever_port=${RETRIEVER_PORT:-8000}
+retriever_url=http://127.0.0.1:${retriever_port}/retrieve
+reload_url=http://127.0.0.1:${retriever_port}/reload_adapter
+
+tool_host=$(hostname -i | awk '{print $1}')
+tool_port=${TOOL_PORT:-$(shuf -i 30000-31000 -n 1)}
+tool_server_url=http://${tool_host}:${tool_port}/get_observation
+
+action_stop_tokens=${ACTION_STOP_TOKENS:-"</search>,</answer>"}
+action_stop_tokens_file="$(mktemp)"
+echo -e -n "${action_stop_tokens}" > "${action_stop_tokens_file}"
+
+python -m verl_tool.bilevel_rag.retrieval.server \
+  --index_path "${index_file}" \
+  --corpus_path "${corpus_file}" \
+  --retriever_model "${retriever_model}" \
+  --eta_adapter_path "${runtime_root}/runtime/eta_latest" \
+  --topk "${topk}" \
+  --host "${retriever_host}" \
+  --port "${retriever_port}" \
+  --faiss_gpu &
+retriever_pid=$!
+
+python -m verl_tool.bilevel_rag.tool_server.server \
+  --host "${tool_host}" \
+  --port "${tool_port}" \
+  --workers_per_tool 8 \
+  --retriever_url "${retriever_url}" \
+  --topk "${topk}" &
+tool_pid=$!
+
+cleanup() {
+  kill "${tool_pid}" "${retriever_pid}" 2>/dev/null || true
+  rm -f "${action_stop_tokens_file}"
+}
+trap cleanup EXIT
+
+python -m verl_tool.bilevel_rag.trainer.main_ppo \
+  algorithm.adv_estimator=${rl_alg} \
+  data.train_files="${train_data}" \
+  data.val_files="${val_data}" \
+  data.train_batch_size=${train_batch_size} \
+  data.val_batch_size=${val_batch_size} \
+  data.max_prompt_length=${max_prompt_length} \
+  data.max_response_length=${max_response_length} \
+  data.truncation=right \
+  reward_model.reward_manager=search_r1_qa_em \
+  reward_model.launch_reward_fn_async=True \
+  actor_rollout_ref.model.path="${model_name}" \
+  actor_rollout_ref.model.enable_gradient_checkpointing=True \
+  actor_rollout_ref.model.use_remove_padding=True \
+  actor_rollout_ref.model.trust_remote_code=True \
+  actor_rollout_ref.actor.strategy=fsdp \
+  actor_rollout_ref.actor.optim.lr=${actor_lr} \
+  actor_rollout_ref.actor.optim.lr_warmup_steps=10 \
+  actor_rollout_ref.actor.ppo_mini_batch_size=${ppo_mini_batch_size} \
+  actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=${ppo_micro_batch_size_per_gpu} \
+  actor_rollout_ref.actor.ppo_max_token_len_per_gpu=8196 \
+  actor_rollout_ref.actor.use_dynamic_bsz=True \
+  actor_rollout_ref.actor.use_kl_loss=True \
+  actor_rollout_ref.actor.kl_loss_coef=${kl_loss_coef} \
+  actor_rollout_ref.actor.kl_loss_type=low_var_kl \
+  actor_rollout_ref.actor.entropy_coeff=0 \
+  actor_rollout_ref.actor.fsdp_config.param_offload=True \
+  actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
+  actor_rollout_ref.actor.fsdp_config.fsdp_size=-1 \
+  actor_rollout_ref.agent.enable_agent=True \
+  actor_rollout_ref.agent.tool_server_url="${tool_server_url}" \
+  actor_rollout_ref.agent.max_prompt_length=${max_prompt_length} \
+  actor_rollout_ref.agent.max_response_length=${max_response_length} \
+  actor_rollout_ref.agent.max_start_length=${max_prompt_length} \
+  actor_rollout_ref.agent.max_obs_length=${max_obs_length} \
+  actor_rollout_ref.agent.max_turns=${max_turns} \
+  actor_rollout_ref.agent.max_action_length=${max_action_length} \
+  "actor_rollout_ref.agent.additional_eos_token_ids=${additional_eos_token_ids}" \
+  actor_rollout_ref.agent.mask_observations=True \
+  actor_rollout_ref.agent.action_stop_tokens="${action_stop_tokens_file}" \
+  actor_rollout_ref.agent.enable_mtrl=${enable_mtrl} \
+  actor_rollout_ref.rollout.agent.default_agent_loop=bilevel_verltool_agent \
+  actor_rollout_ref.rollout.agent.num_workers=${agent_num_workers} \
+  actor_rollout_ref.rollout.tensor_model_parallel_size=${TP_SIZE:-1} \
+  actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=${logprob_micro_batch_size_per_gpu} \
+  actor_rollout_ref.rollout.enforce_eager=False \
+  actor_rollout_ref.rollout.free_cache_engine=True \
+  actor_rollout_ref.rollout.name=vllm \
+  actor_rollout_ref.rollout.gpu_memory_utilization=${gpu_memory_utilization} \
+  actor_rollout_ref.rollout.temperature=${temperature} \
+  actor_rollout_ref.rollout.top_p=${top_p} \
+  actor_rollout_ref.rollout.top_k=-1 \
+  actor_rollout_ref.rollout.n=${rollout_n} \
+  actor_rollout_ref.rollout.max_num_seqs=${max_num_seqs} \
+  actor_rollout_ref.rollout.mode=async \
+  actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=${logprob_micro_batch_size_per_gpu} \
+  actor_rollout_ref.ref.fsdp_config.param_offload=True \
+  critic.strategy=fsdp \
+  critic.model.path="${model_name}" \
+  critic.optim.lr=${critic_lr} \
+  critic.ppo_micro_batch_size_per_gpu=${ppo_micro_batch_size_per_gpu} \
+  critic.model.fsdp_config.fsdp_size=-1 \
+  algorithm.kl_ctrl.kl_coef=${kl_coef} \
+  trainer.project_name=${project_name} \
+  trainer.experiment_name=${experiment_name} \
+  trainer.n_gpus_per_node=${n_gpus_per_node} \
+  trainer.nnodes=${NNODES:-1} \
+  trainer.total_epochs=${total_epochs} \
+  trainer.total_training_steps=${total_training_steps} \
+  trainer.resume_mode=${resume_mode} \
+  trainer.resume_from_path=${resume_from_path} \
+  trainer.val_before_train=${val_before_train} \
+  "trainer.logger=${trainer_logger}" \
+  trainer.save_freq=${save_freq} \
+  trainer.test_freq=${test_freq} \
+  trainer.default_local_dir="${default_local_dir}" \
+  trainer.validation_data_dir="${validation_data_dir}" \
+  +ray_kwargs.ray_init._temp_dir="${ray_tmpdir}" \
+  +bilevel_rag.retrieval_audit_dir="${retrieval_audit_dir}" \
+  +bilevel_rag.retrieval_audit_freq=${retrieval_audit_freq} \
+  +bilevel_rag.retrieval_audit_max_events=${retrieval_audit_max_events} \
+  +bilevel_rag.retrieval_audit_content_chars=${retrieval_audit_content_chars} \
+  +bilevel_rag.retrieval_audit_prefix_chars=${retrieval_audit_prefix_chars} \
+  +bilevel_rag.require_fsdp=true \
+  +bilevel_rag.index_path="${index_file}" \
+  +bilevel_rag.retriever_model="${retriever_model}" \
+  +bilevel_rag.runtime_dir="${runtime_root}/runtime" \
+  +bilevel_rag.checkpoint_dir="${runtime_root}/checkpoints" \
+  +bilevel_rag.reload_url="${reload_url}" \
+  +bilevel_rag.eta_lr=${eta_lr} \
+  +bilevel_rag.eta_weight_decay=0.0 \
+  +bilevel_rag.eta_rl_weight=${eta_rl_weight} \
+  "+bilevel_rag.eta_update_stage_steps=${eta_update_stage_steps}" \
+  "+bilevel_rag.eta_update_intervals=${eta_update_intervals}" \
+  +bilevel_rag.adapter_save_freq=${adapter_save_freq} \
+  +bilevel_rag.retrieval_use_fp16=${retrieval_use_fp16} \
+  +bilevel_rag.theta_likelihood_micro_batch_size=${theta_likelihood_micro_batch_size} \
+  +bilevel_rag.max_likelihood_length=${max_likelihood_length} \
+  "$@"
+

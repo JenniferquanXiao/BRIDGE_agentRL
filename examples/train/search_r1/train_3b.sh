@@ -2,18 +2,27 @@
 
 # Search-R1 style training with verl-tool
 # This script demonstrates how to train an LLM to use search capabilities
-
 set -x
-model_name="Qwen/Qwen2.5-3B"
+export CUDA_VISIBLE_DEVICES=4,5,6,7
+export HF_HOME=/ephemeral/quan/hf-cache
+export HF_HUB_CACHE=/ephemeral/quan/hf-cache/hub
+export TRANSFORMERS_CACHE=/ephemeral/quan/hf-cache/transformers
+export HF_DATASETS_CACHE=/ephemeral/quan/hf-cache/datasets
+export TMPDIR=/ephemeral/quan/tmp
+export WANDB_MODE=online
+export WANDB_DIR=/ephemeral/quan/wandb
+export WANDB_CACHE_DIR=/ephemeral/quan/wandb-cache
+export RETRIEVER_PORT=8001
+export RETRIEVER_URL=http://127.0.0.1:8001/retrieve
+model_name="/ephemeral/quan/models/Qwen2.5-3B"
 train_data="./data/search_r1/training_data/train.parquet"
 val_data="./data/search_r1/training_data/test.parquet"
-
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=4
 n_nodes=1
 n=16
 total_epochs=15
-total_training_steps=1005
+total_training_steps=300
 batch_size=512
 ppo_mini_batch_size=64
 max_prompt_length=4096
@@ -54,19 +63,17 @@ export VERL_RUN_ID=$run_name
 export NCCL_DEBUG=INFO
 export VLLM_USE_V1=1
 rollout_mode='async'
-
 # temp file for action tokens as verl cannot pass special strs as params
-action_stop_tokens_file="$(pwd)$(mktemp)"
+action_stop_tokens_file="$(mktemp)"
 mkdir -p $(dirname $action_stop_tokens_file)
 echo -e -n "$action_stop_tokens" | tee $action_stop_tokens_file
 echo "action_stop_tokens_file=$action_stop_tokens_file"
-
 file_path=./data/search_r1/retriever_index
 index_file=$file_path/e5_Flat.index
 corpus_file=$file_path/wiki-18.jsonl
 retriever_name=e5
-retriever_path=intfloat/e5-base-v2
-/home/aiops/jiangdf/miniconda3/envs/search/bin/python ./verl_tool/servers/tools/utils/retrieval_server.py \
+retriever_path=/ephemeral/quan/models/e5-base-v2
+python ./verl_tool/servers/tools/utils/retrieval_server.py \
     --index_path $index_file \
     --corpus_path $corpus_file \
     --topk 3 \
@@ -74,16 +81,12 @@ retriever_path=intfloat/e5-base-v2
     --retriever_model $retriever_path \
     --faiss_gpu &
 retriever_pid=$!
-
-
 host=$(hostname -i | awk '{print $1}')
 port=$(shuf -i 30000-31000 -n 1)
 tool_server_url=http://$host:$port/get_observation
 python -m verl_tool.servers.serve --host $host --port $port --tool_type "search_retrieval" --workers_per_tool 8 &
 server_pid=$!
-
 echo "Server (pid=$server_pid) started at $tool_server_url"
-
 PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     algorithm.adv_estimator=$rl_alg \
     data.train_files=$train_data \
@@ -156,15 +159,16 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     trainer.experiment_name=$run_name \
     trainer.val_before_train=True \
     trainer.default_hdfs_dir=null \
+    trainer.default_local_dir=/ephemeral/quan/checkpoints/search_r1_qa_em/${run_name} \
+    global_profiler.save_path=/ephemeral/quan/outputs/profile \
+    trainer.validation_data_dir=/ephemeral/quan/trajectory_dumps/search_r1/${run_name}/validation \
     trainer.n_gpus_per_node=$n_gpus_per_node \
     trainer.nnodes=$n_nodes \
     +trainer.remove_previous_ckpt_in_save=True \
-    trainer.save_freq=10 \
-    trainer.test_freq=20 \
+    trainer.save_freq=50 \
+    trainer.test_freq=50 \
     trainer.total_epochs=$total_epochs \
-    trainer.total_training_steps=$total_training_steps \
-
-
-pkill -P -9 $retriever_pid
-pkill -P -9 $server_pid
-kill -9 $kill $server_pid
+    trainer.total_training_steps=$total_training_steps
+pkill -9 -P "$retriever_pid" 2>/dev/null || true
+pkill -9 -P "$server_pid" 2>/dev/null || true
+kill -9 "$retriever_pid" "$server_pid" 2>/dev/null || true

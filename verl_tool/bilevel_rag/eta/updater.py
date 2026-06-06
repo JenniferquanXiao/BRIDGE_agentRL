@@ -1,0 +1,287 @@
+"""Eta-side optimization manager for the simplified single-eta algorithm."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import requests
+import torch
+
+from verl_tool.bilevel_rag.eta.doc_store import FaissDocVectorStore
+from verl_tool.bilevel_rag.eta.query_encoder import E5QueryEncoder, QueryEncoderConfig
+from verl_tool.bilevel_rag.rag.events import BilevelEvent, event_weights
+from verl_tool.bilevel_rag.rag.losses import (
+    clipped_retriever_ppo_loss,
+    rag_loss_from_logps,
+    topk_logprobs,
+    weighted_eta_loss,
+)
+
+
+@dataclass
+class EtaUpdateResult:
+    metrics: dict[str, float]
+
+
+class BilevelEtaManager:
+    """Single LoRA eta updater: lambda * retriever PG + (1-lambda) * RAG."""
+
+    def __init__(self, config: Any):
+        bilevel_cfg = config.get("bilevel_rag", {})
+        model_path = bilevel_cfg.get("retriever_model", "/ephemeral/quan/models/e5-base-v2")
+        query_cfg = QueryEncoderConfig(
+            model_path=model_path,
+            lora_rank=int(bilevel_cfg.get("lora_rank", 8)),
+            lora_alpha=int(bilevel_cfg.get("lora_alpha", 8)),
+            lora_dropout=float(bilevel_cfg.get("lora_dropout", 0.0)),
+            init_std=float(bilevel_cfg.get("lora_init_std", 0.02)),
+            max_length=int(bilevel_cfg.get("retrieval_query_max_length", 256)),
+            use_fp16=bool(bilevel_cfg.get("retrieval_use_fp16", True)),
+        )
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device
+        self.query_cfg = query_cfg
+        self.eta = E5QueryEncoder(query_cfg, trainable=True).to(device)
+        self.doc_store = FaissDocVectorStore(bilevel_cfg.get("index_path", "./data/search_r1/retriever_index/e5_Flat.index"))
+        self.eta_lr = float(bilevel_cfg.get("eta_lr", 1e-5))
+        self.eta_weight_decay = float(bilevel_cfg.get("eta_weight_decay", 0.0))
+        self.eta_optim = self._build_optimizer()
+        self.q_temperature = float(bilevel_cfg.get("q_temperature", 1.0))
+        self.eta_rl_weight = float(bilevel_cfg.get("eta_rl_weight", 0.5))
+        if self.eta_rl_weight < 0.0 or self.eta_rl_weight > 1.0:
+            raise ValueError("bilevel_rag.eta_rl_weight must be in [0, 1]")
+        self.adapter_save_freq = int(bilevel_cfg.get("adapter_save_freq", 20))
+        self.eta_update_stage_steps, self.eta_update_intervals = self._parse_update_schedule(bilevel_cfg)
+        self.runtime_dir = Path(bilevel_cfg.get("runtime_dir", "/ephemeral/verl-tool/bilevel-rag/runtime"))
+        self.checkpoint_dir = Path(bilevel_cfg.get("checkpoint_dir", "/ephemeral/verl-tool/bilevel-rag/checkpoints"))
+        self.reload_url = bilevel_cfg.get("reload_url")
+
+
+    @staticmethod
+    def _parse_int_sequence(value: Any, *, name: str) -> list[int]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("[") and text.endswith("]"):
+                text = text[1:-1].strip()
+            if not text:
+                return []
+            parts = [part.strip() for part in text.split(",")]
+        elif isinstance(value, (list, tuple)) or (hasattr(value, "__iter__") and not isinstance(value, (bytes, dict))):
+            parts = list(value)
+        else:
+            parts = [value]
+        try:
+            return [int(part) for part in parts if str(part).strip()]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"bilevel_rag.{name} must be an int sequence") from exc
+
+    @classmethod
+    def _parse_update_schedule(cls, bilevel_cfg: Any) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        stage_steps = cls._parse_int_sequence(
+            bilevel_cfg.get("eta_update_stage_steps", []),
+            name="eta_update_stage_steps",
+        )
+        intervals = cls._parse_int_sequence(
+            bilevel_cfg.get("eta_update_intervals", [1]),
+            name="eta_update_intervals",
+        )
+        if not intervals:
+            intervals = [1]
+        if len(intervals) != len(stage_steps) + 1:
+            raise ValueError(
+                "bilevel_rag.eta_update_intervals must have exactly one more value than "
+                "bilevel_rag.eta_update_stage_steps"
+            )
+        if any(step <= 0 for step in stage_steps):
+            raise ValueError("bilevel_rag.eta_update_stage_steps must contain positive global steps")
+        if any(curr >= nxt for curr, nxt in zip(stage_steps, stage_steps[1:])):
+            raise ValueError("bilevel_rag.eta_update_stage_steps must be strictly increasing")
+        if any(interval <= 0 for interval in intervals):
+            raise ValueError("bilevel_rag.eta_update_intervals must contain positive intervals")
+        return tuple(stage_steps), tuple(intervals)
+
+    def eta_update_interval(self, global_step: int) -> int:
+        for boundary, interval in zip(self.eta_update_stage_steps, self.eta_update_intervals):
+            if global_step <= boundary:
+                return int(interval)
+        return int(self.eta_update_intervals[-1])
+
+    def should_update(self, global_step: int) -> bool:
+        interval = self.eta_update_interval(global_step)
+        return int(global_step) % interval == 0
+
+    def _build_optimizer(self) -> torch.optim.Optimizer:
+        return torch.optim.AdamW(
+            (p for p in self.eta.parameters() if p.requires_grad),
+            lr=self.eta_lr,
+            weight_decay=self.eta_weight_decay,
+        )
+
+    def _checkpoint_metadata(self, *, global_step: int, adapter_dir: Path) -> dict[str, Any]:
+        return {
+            "global_step": int(global_step),
+            "adapter_path": str(adapter_dir),
+            "retriever_model": self.query_cfg.model_path,
+            "lora_rank": self.query_cfg.lora_rank,
+            "lora_alpha": self.query_cfg.lora_alpha,
+            "lora_dropout": self.query_cfg.lora_dropout,
+            "lora_target_modules": list(self.query_cfg.target_modules),
+            "lora_init_std": self.query_cfg.init_std,
+            "retrieval_query_max_length": self.query_cfg.max_length,
+            "retrieval_use_fp16": self.query_cfg.use_fp16,
+            "eta_lr": self.eta_lr,
+            "eta_weight_decay": self.eta_weight_decay,
+            "eta_rl_weight": self.eta_rl_weight,
+            "eta_update_stage_steps": list(self.eta_update_stage_steps),
+            "eta_update_intervals": list(self.eta_update_intervals),
+            "q_temperature": self.q_temperature,
+        }
+
+    def save_checkpoint(self, global_step_dir: str | Path, *, global_step: int) -> Path:
+        eta_root = Path(global_step_dir) / "bilevel_eta"
+        adapter_dir = eta_root / "adapter"
+        eta_root.mkdir(parents=True, exist_ok=True)
+        self.eta.save_adapter(adapter_dir)
+        torch.save(self.eta_optim.state_dict(), eta_root / "optimizer.pt")
+        metadata = self._checkpoint_metadata(global_step=global_step, adapter_dir=adapter_dir)
+        with open(eta_root / "eta_state.json", "w", encoding="utf-8") as f:
+            json.dump(metadata, f, indent=2)
+        return eta_root
+
+    def load_checkpoint(self, global_step_dir: str | Path) -> dict[str, Any]:
+        eta_root = Path(global_step_dir) / "bilevel_eta"
+        adapter_dir = eta_root / "adapter"
+        optimizer_path = eta_root / "optimizer.pt"
+        metadata_path = eta_root / "eta_state.json"
+        if not eta_root.exists():
+            raise FileNotFoundError(f"Bilevel eta checkpoint missing for resumed checkpoint: {eta_root}")
+        if not adapter_dir.exists():
+            raise FileNotFoundError(f"Bilevel eta adapter missing for resumed checkpoint: {adapter_dir}")
+        if not optimizer_path.exists():
+            raise FileNotFoundError(f"Bilevel eta optimizer state missing for resumed checkpoint: {optimizer_path}")
+
+        old_eta = self.eta
+        self.eta = E5QueryEncoder(self.query_cfg, adapter_path=str(adapter_dir), trainable=True).to(self.device)
+        self.eta_optim = self._build_optimizer()
+        optimizer_state = torch.load(optimizer_path, map_location=self.device, weights_only=False)
+        self.eta_optim.load_state_dict(optimizer_state)
+        del old_eta
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        if metadata_path.exists():
+            with open(metadata_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return {"adapter_path": str(adapter_dir)}
+
+    def _event_logqs(self, events: list[BilevelEvent]) -> list[torch.Tensor]:
+        per_event = []
+        for event in events:
+            query_emb = self.eta.encode(event.query)[0]
+            doc_embs = self.doc_store.get(event.faiss_indices, device=query_emb.device)
+            log_q = topk_logprobs(query_emb, doc_embs, temperature=self.q_temperature)
+            per_event.append(log_q)
+        return per_event
+
+    @staticmethod
+    def _flatten_event_logqs(per_event_logq: list[torch.Tensor], events: list[BilevelEvent]) -> tuple[list[str], list[int], torch.Tensor]:
+        event_ids = []
+        ranks = []
+        values = []
+        for event, log_q in zip(events, per_event_logq, strict=True):
+            for rank in range(len(event.faiss_indices)):
+                for _gold in event.gold_answers:
+                    event_ids.append(event.event_id)
+                    ranks.append(rank)
+                    values.append(log_q[rank])
+        return event_ids, ranks, torch.stack(values) if values else torch.empty(0)
+
+    @staticmethod
+    def _rag_weights(events: list[BilevelEvent], device: torch.device) -> torch.Tensor:
+        weight_by_id = {event.event_id: event.weight for event in events}
+        return torch.tensor([weight_by_id[event_id] for event_id in sorted(weight_by_id.keys())], dtype=torch.float32, device=device)
+
+    def update(
+        self,
+        events: list[BilevelEvent],
+        theta_logp_rows: torch.Tensor,
+        *,
+        global_step: int,
+        is_last_step: bool = False,
+    ) -> EtaUpdateResult:
+        if not events:
+            return EtaUpdateResult(metrics={"bilevel/num_events": 0.0})
+
+        theta_logp_rows = theta_logp_rows.to(self.device).detach().float()
+        logqs = self._event_logqs(events)
+        event_ids, ranks, logq_rows = self._flatten_event_logqs(logqs, events)
+        rag_loss = rag_loss_from_logps(
+            event_ids=event_ids,
+            candidate_ranks=ranks,
+            log_q=logq_rows,
+            logp_y=theta_logp_rows,
+            weights=self._rag_weights(events, self.device),
+        ).loss
+
+        new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
+        old_top1 = torch.tensor(
+            [event.old_logprobs[event.selected_rank] if event.old_logprobs else 0.0 for event in events],
+            dtype=torch.float32,
+            device=self.device,
+        )
+        advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
+        retriever_rl_loss = clipped_retriever_ppo_loss(
+            new_logprob=new_top1,
+            old_logprob=old_top1,
+            advantage=advantages,
+            weights=event_weights(events, device=self.device),
+        )
+        eta_loss = weighted_eta_loss(rl_loss=retriever_rl_loss, rag_loss=rag_loss, eta_rl_weight=self.eta_rl_weight)
+
+        self.eta_optim.zero_grad()
+        eta_loss.backward()
+        self.eta_optim.step()
+
+        with torch.no_grad():
+            post_logqs = self._event_logqs(events)
+            top1_logqs = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, post_logqs, strict=True)])
+
+        self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
+        metrics = {
+            "bilevel/num_events": float(len(events)),
+            "bilevel/eta_update_skipped": 0.0,
+            "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/eta_marginal_loss": float(rag_loss.detach().cpu()),
+            "bilevel/eta_rl_loss": float(retriever_rl_loss.detach().cpu()),
+            "bilevel/eta_loss": float(eta_loss.detach().cpu()),
+            "bilevel/eta_rl_weight": float(self.eta_rl_weight),
+            "bilevel/eta_top1_logq_mean": float(top1_logqs.mean().detach().cpu()),
+        }
+        return EtaUpdateResult(metrics=metrics)
+
+    def save_runtime_and_maybe_checkpoint(self, *, global_step: int, is_last_step: bool = False) -> None:
+        latest_path = self.runtime_dir / "eta_latest"
+        self.eta.save_adapter(latest_path)
+        if self.reload_url:
+            response = requests.post(
+                self.reload_url,
+                json={"adapter_path": str(latest_path), "version": f"global_step_{global_step}"},
+                timeout=60,
+            )
+            response.raise_for_status()
+
+        latest_json: dict[str, Any] = {"runtime_eta": str(latest_path), "global_step": global_step}
+        if self.adapter_save_freq > 0 and (is_last_step or global_step % self.adapter_save_freq == 0):
+            eta_dir = self.checkpoint_dir / f"global_step_{global_step}" / "eta"
+            self.eta.save_adapter(eta_dir)
+            latest_json.update({"checkpoint_eta": str(eta_dir)})
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        with open(self.runtime_dir / "latest.json", "w", encoding="utf-8") as f:
+            json.dump(latest_json, f, indent=2)
