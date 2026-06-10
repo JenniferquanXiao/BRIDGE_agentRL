@@ -3,6 +3,7 @@ Search Retrieval Tool for verl-tool - Compatible with Search-R1 functionality
 """
 from .base import BaseTool, register_tool
 import regex as re
+import os
 import requests
 from typing import Tuple, Dict, Any, List
 import logging
@@ -177,7 +178,7 @@ class SearchRetrievalTool(BaseTool):
         }
         
         try:
-            response = requests.post(self.retriever_url, json=payload, timeout=30)
+            response = requests.post(self.retriever_url, json=payload, timeout=int(os.getenv("RETRIEVER_TIMEOUT", "120")))
             response.raise_for_status()
             result = response.json()
             return result['result']

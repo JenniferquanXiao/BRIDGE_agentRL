@@ -14,6 +14,7 @@ export WANDB_DIR=/ephemeral/quan/wandb
 export WANDB_CACHE_DIR=/ephemeral/quan/wandb-cache
 export RETRIEVER_PORT=8001
 export RETRIEVER_URL=http://127.0.0.1:8001/retrieve
+export RETRIEVER_TIMEOUT=${RETRIEVER_TIMEOUT:-120}
 model_name="/ephemeral/quan/models/Qwen2.5-3B"
 train_data="./data/search_r1/training_data/train.parquet"
 val_data="./data/search_r1/training_data/test.parquet"

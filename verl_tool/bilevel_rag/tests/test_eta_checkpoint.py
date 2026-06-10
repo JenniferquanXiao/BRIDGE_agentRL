@@ -31,6 +31,8 @@ def make_manager(weight=0.0):
     manager.eta_optim = manager._build_optimizer()
     manager.q_temperature = 1.0
     manager.eta_rl_weight = 0.5
+    manager.retriever_rl_credit = "selected"
+    manager.posterior_temperature = 1.0
     manager.eta_update_stage_steps = ()
     manager.eta_update_intervals = (1,)
     return manager

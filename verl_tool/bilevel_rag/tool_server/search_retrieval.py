@@ -135,7 +135,8 @@ class BilevelSearchRetrievalTool:
 
     def _batch_search(self, queries: list[str]) -> list[list[dict[str, Any]]]:
         payload = {"queries": queries, "topk": self.topk, "return_scores": True}
-        response = requests.post(self.retriever_url, json=payload, timeout=30)
+        timeout = int(os.getenv("RETRIEVER_TIMEOUT", "120"))
+        response = requests.post(self.retriever_url, json=payload, timeout=timeout)
         response.raise_for_status()
         return response.json()["result"]
 
@@ -182,4 +183,3 @@ class BilevelSearchRetrievalTool:
             "scores": [float(item.get("score", 0.0)) for item in retrieval_result],
             "old_logprobs": [float(item.get("retriever_logprob", 0.0)) for item in retrieval_result],
         }
-

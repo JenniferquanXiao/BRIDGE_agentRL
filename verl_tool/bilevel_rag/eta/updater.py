@@ -15,7 +15,9 @@ from verl_tool.bilevel_rag.eta.query_encoder import E5QueryEncoder, QueryEncoder
 from verl_tool.bilevel_rag.rag.events import BilevelEvent, event_weights
 from verl_tool.bilevel_rag.rag.losses import (
     clipped_retriever_ppo_loss,
+    clipped_retriever_ppo_topk_loss,
     rag_loss_from_logps,
+    rag_posterior_from_logps,
     topk_logprobs,
     weighted_eta_loss,
 )
@@ -53,6 +55,12 @@ class BilevelEtaManager:
         self.eta_rl_weight = float(bilevel_cfg.get("eta_rl_weight", 0.5))
         if self.eta_rl_weight < 0.0 or self.eta_rl_weight > 1.0:
             raise ValueError("bilevel_rag.eta_rl_weight must be in [0, 1]")
+        self.retriever_rl_credit = str(bilevel_cfg.get("retriever_rl_credit", "selected"))
+        if self.retriever_rl_credit not in {"selected", "posterior_topk"}:
+            raise ValueError("bilevel_rag.retriever_rl_credit must be one of: selected, posterior_topk")
+        self.posterior_temperature = float(bilevel_cfg.get("posterior_temperature", 1.0))
+        if self.posterior_temperature <= 0.0:
+            raise ValueError("bilevel_rag.posterior_temperature must be positive")
         self.adapter_save_freq = int(bilevel_cfg.get("adapter_save_freq", 20))
         self.eta_update_stage_steps, self.eta_update_intervals = self._parse_update_schedule(bilevel_cfg)
         self.runtime_dir = Path(bilevel_cfg.get("runtime_dir", "/ephemeral/verl-tool/bilevel-rag/runtime"))
@@ -139,6 +147,8 @@ class BilevelEtaManager:
             "eta_lr": self.eta_lr,
             "eta_weight_decay": self.eta_weight_decay,
             "eta_rl_weight": self.eta_rl_weight,
+            "retriever_rl_credit": self.retriever_rl_credit,
+            "posterior_temperature": self.posterior_temperature,
             "eta_update_stage_steps": list(self.eta_update_stage_steps),
             "eta_update_intervals": list(self.eta_update_intervals),
             "q_temperature": self.q_temperature,
@@ -195,13 +205,66 @@ class BilevelEtaManager:
         event_ids = []
         ranks = []
         values = []
+        device = per_event_logq[0].device if per_event_logq else torch.device("cpu")
         for event, log_q in zip(events, per_event_logq, strict=True):
             for rank in range(len(event.faiss_indices)):
                 for _gold in event.gold_answers:
                     event_ids.append(event.event_id)
                     ranks.append(rank)
                     values.append(log_q[rank])
-        return event_ids, ranks, torch.stack(values) if values else torch.empty(0)
+        return event_ids, ranks, torch.stack(values) if values else torch.empty(0, device=device)
+
+    @staticmethod
+    def _old_logprob_for_rank(event: BilevelEvent, rank: int, fallback: torch.Tensor) -> float:
+        if event.old_logprobs and rank < len(event.old_logprobs):
+            return float(event.old_logprobs[rank])
+        return float(fallback.detach().cpu())
+
+    @classmethod
+    def _flatten_event_old_logqs(
+        cls,
+        per_event_logq: list[torch.Tensor],
+        events: list[BilevelEvent],
+        device: torch.device,
+    ) -> torch.Tensor:
+        values = []
+        for event, log_q in zip(events, per_event_logq, strict=True):
+            for rank in range(len(event.faiss_indices)):
+                old_value = cls._old_logprob_for_rank(event, rank, log_q[rank])
+                for _gold in event.gold_answers:
+                    values.append(old_value)
+        return torch.tensor(values, dtype=torch.float32, device=device)
+
+    @classmethod
+    def _flatten_event_candidates(
+        cls,
+        per_event_logq: list[torch.Tensor],
+        events: list[BilevelEvent],
+        device: torch.device,
+    ) -> tuple[list[str], list[int], torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        event_ids = []
+        ranks = []
+        new_values = []
+        old_values = []
+        advantages = []
+        weights = []
+        for event, log_q in zip(events, per_event_logq, strict=True):
+            for rank in range(len(event.faiss_indices)):
+                event_ids.append(event.event_id)
+                ranks.append(rank)
+                new_values.append(log_q[rank])
+                old_values.append(cls._old_logprob_for_rank(event, rank, log_q[rank]))
+                advantages.append(event.advantage)
+                weights.append(event.weight)
+        new_tensor = torch.stack(new_values) if new_values else torch.empty(0, device=device)
+        return (
+            event_ids,
+            ranks,
+            new_tensor,
+            torch.tensor(old_values, dtype=torch.float32, device=device),
+            torch.tensor(advantages, dtype=torch.float32, device=device),
+            torch.tensor(weights, dtype=torch.float32, device=device),
+        )
 
     @staticmethod
     def _rag_weights(events: list[BilevelEvent], device: torch.device) -> torch.Tensor:
@@ -230,19 +293,55 @@ class BilevelEtaManager:
             weights=self._rag_weights(events, self.device),
         ).loss
 
-        new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
-        old_top1 = torch.tensor(
-            [event.old_logprobs[event.selected_rank] if event.old_logprobs else 0.0 for event in events],
-            dtype=torch.float32,
-            device=self.device,
-        )
-        advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
-        retriever_rl_loss = clipped_retriever_ppo_loss(
-            new_logprob=new_top1,
-            old_logprob=old_top1,
-            advantage=advantages,
-            weights=event_weights(events, device=self.device),
-        )
+        posterior_metrics: dict[str, float] = {}
+        if self.retriever_rl_credit == "posterior_topk":
+            old_logq_rows = self._flatten_event_old_logqs(logqs, events, self.device)
+            posterior = rag_posterior_from_logps(
+                event_ids=event_ids,
+                candidate_ranks=ranks,
+                log_q=old_logq_rows,
+                logp_y=theta_logp_rows,
+                temperature=self.posterior_temperature,
+            )
+            (
+                candidate_event_ids,
+                candidate_ranks,
+                candidate_new_logq,
+                candidate_old_logq,
+                candidate_advantages,
+                candidate_weights,
+            ) = self._flatten_event_candidates(logqs, events, self.device)
+            if posterior.event_ids != candidate_event_ids or posterior.candidate_ranks != candidate_ranks:
+                raise ValueError("posterior candidate ordering does not match eta candidate ordering")
+            retriever_rl_loss = clipped_retriever_ppo_topk_loss(
+                new_logprob=candidate_new_logq,
+                old_logprob=candidate_old_logq,
+                advantage=candidate_advantages,
+                credit=posterior.posterior,
+                weights=candidate_weights,
+            )
+            posterior_metrics = {
+                "bilevel/posterior_entropy_mean": float(posterior.per_event_entropy.mean().detach().cpu()),
+                "bilevel/posterior_rank0_mean": float(posterior.per_event_rank0.mean().detach().cpu()),
+                "bilevel/posterior_max_mean": float(posterior.per_event_max.mean().detach().cpu()),
+            }
+        else:
+            new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
+            old_top1 = torch.tensor(
+                [
+                    self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
+                    for event, log_q in zip(events, logqs, strict=True)
+                ],
+                dtype=torch.float32,
+                device=self.device,
+            )
+            advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
+            retriever_rl_loss = clipped_retriever_ppo_loss(
+                new_logprob=new_top1,
+                old_logprob=old_top1,
+                advantage=advantages,
+                weights=event_weights(events, device=self.device),
+            )
         eta_loss = weighted_eta_loss(rl_loss=retriever_rl_loss, rag_loss=rag_loss, eta_rl_weight=self.eta_rl_weight)
 
         self.eta_optim.zero_grad()
@@ -262,8 +361,11 @@ class BilevelEtaManager:
             "bilevel/eta_rl_loss": float(retriever_rl_loss.detach().cpu()),
             "bilevel/eta_loss": float(eta_loss.detach().cpu()),
             "bilevel/eta_rl_weight": float(self.eta_rl_weight),
+            "bilevel/eta_rl_credit_posterior_topk": float(self.retriever_rl_credit == "posterior_topk"),
+            "bilevel/posterior_temperature": float(self.posterior_temperature),
             "bilevel/eta_top1_logq_mean": float(top1_logqs.mean().detach().cpu()),
         }
+        metrics.update(posterior_metrics)
         return EtaUpdateResult(metrics=metrics)
 
     def save_runtime_and_maybe_checkpoint(self, *, global_step: int, is_last_step: bool = False) -> None:
