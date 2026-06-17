@@ -6,6 +6,35 @@ export PYTHONUNBUFFERED=1
 export NCCL_DEBUG=${NCCL_DEBUG:-INFO}
 export VLLM_USE_V1=${VLLM_USE_V1:-1}
 
+ephemeral_root=${EPHEMERAL_ROOT:-/ephemeral/quan}
+export TMPDIR=${TMPDIR:-${ephemeral_root}/tmp}
+export TMP=${TMP:-${TMPDIR}}
+export TEMP=${TEMP:-${TMPDIR}}
+export RAY_TMPDIR=${RAY_TMPDIR:-${ephemeral_root}/ray}
+export HF_HOME=${HF_HOME:-${ephemeral_root}/hf}
+export HF_DATASETS_CACHE=${HF_DATASETS_CACHE:-${HF_HOME}/datasets}
+export HF_HUB_CACHE=${HF_HUB_CACHE:-${HF_HOME}/hub}
+export WANDB_DIR=${WANDB_DIR:-${ephemeral_root}/wandb}
+export WANDB_CACHE_DIR=${WANDB_CACHE_DIR:-${WANDB_DIR}/cache}
+export WANDB_DATA_DIR=${WANDB_DATA_DIR:-${WANDB_DIR}/data}
+export WANDB_ARTIFACT_DIR=${WANDB_ARTIFACT_DIR:-${WANDB_DIR}/artifacts}
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-${ephemeral_root}/cache}
+export TORCHINDUCTOR_CACHE_DIR=${TORCHINDUCTOR_CACHE_DIR:-${XDG_CACHE_HOME}/torchinductor}
+export TRITON_CACHE_DIR=${TRITON_CACHE_DIR:-${XDG_CACHE_HOME}/triton}
+mkdir -p \
+  "${TMPDIR}" \
+  "${RAY_TMPDIR}" \
+  "${HF_HOME}" \
+  "${HF_DATASETS_CACHE}" \
+  "${HF_HUB_CACHE}" \
+  "${WANDB_DIR}" \
+  "${WANDB_CACHE_DIR}" \
+  "${WANDB_DATA_DIR}" \
+  "${WANDB_ARTIFACT_DIR}" \
+  "${XDG_CACHE_HOME}" \
+  "${TORCHINDUCTOR_CACHE_DIR}" \
+  "${TRITON_CACHE_DIR}"
+
 model_name=${MODEL_NAME:-/ephemeral/quan/models/Qwen2.5-3B}
 train_data=${TRAIN_DATA:-./data/search_r1/training_data/train.parquet}
 val_data=${VAL_DATA:-./data/search_r1/training_data/test.parquet}
@@ -14,6 +43,7 @@ corpus_file=${CORPUS_FILE:-./data/search_r1/retriever_index/wiki-18.jsonl}
 retriever_model=${RETRIEVER_MODEL:-/ephemeral/quan/models/e5-base-v2}
 runtime_root=${BILEVEL_RUNTIME_ROOT:-/ephemeral/verl-tool/bilevel-rag}
 topk=${TOPK:-3}
+internal_topk=${INTERNAL_TOPK:-${topk}}
 rl_alg=${RL_ALG:-grpo}
 rollout_n=${ROLLOUT_N:-16}
 train_batch_size=${TRAIN_BATCH_SIZE:-512}
@@ -45,6 +75,7 @@ eta_lr=${ETA_LR:-1e-5}
 eta_rl_weight=${ETA_RL_WEIGHT:-0.5}
 retriever_rl_credit=${RETRIEVER_RL_CREDIT:-posterior_topk}
 posterior_temperature=${POSTERIOR_TEMPERATURE:-1.0}
+q_temperature=${Q_TEMPERATURE:-1.0}
 eta_update_stage_steps=${ETA_UPDATE_STAGE_STEPS:-[25,100]}
 eta_update_intervals=${ETA_UPDATE_INTERVALS:-[2,4,8]}
 kl_loss_coef=${KL_LOSS_COEF:-0.0001}
@@ -64,8 +95,20 @@ retrieval_audit_content_chars=${RETRIEVAL_AUDIT_CONTENT_CHARS:-2048}
 retrieval_audit_prefix_chars=${RETRIEVAL_AUDIT_PREFIX_CHARS:-1024}
 ray_tmpdir=${RAY_TMPDIR:-/ephemeral/quan/tmp/ray}
 retrieval_use_fp16=${BILEVEL_RETRIEVAL_USE_FP16:-false}
-theta_likelihood_micro_batch_size=${THETA_LIKELIHOOD_MICRO_BATCH_SIZE:-16}
-max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-2048}
+theta_likelihood_micro_batch_size=${THETA_LIKELIHOOD_MICRO_BATCH_SIZE:-8}
+theta_likelihood_use_dynamic_bsz=${THETA_LIKELIHOOD_USE_DYNAMIC_BSZ:-true}
+theta_likelihood_sort_rows=${THETA_LIKELIHOOD_SORT_ROWS:-true}
+theta_likelihood_max_token_len_per_gpu=${THETA_LIKELIHOOD_MAX_TOKEN_LEN_PER_GPU:-8192}
+theta_likelihood_adaptive_bsz=${THETA_LIKELIHOOD_ADAPTIVE_BSZ:-false}
+max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-512}
+eta_query_batch_size=${ETA_QUERY_BATCH_SIZE:-256}
+post_update_eta_metrics=${POST_UPDATE_ETA_METRICS:-true}
+post_update_eta_metric_max_events=${POST_UPDATE_ETA_METRIC_MAX_EVENTS:-512}
+if (( internal_topk < topk )); then
+  echo "INTERNAL_TOPK must be >= TOPK, got INTERNAL_TOPK=${internal_topk}, TOPK=${topk}" >&2
+  exit 1
+fi
+
 if [[ -z "${N_GPUS_PER_NODE:-}" ]]; then
   if [[ "${CUDA_VISIBLE_DEVICES}" == *","* ]]; then
     n_gpus_per_node=$(python - <<'PY_COUNT'
@@ -102,7 +145,8 @@ python -m verl_tool.bilevel_rag.retrieval.server \
   --corpus_path "${corpus_file}" \
   --retriever_model "${retriever_model}" \
   --eta_adapter_path "${runtime_root}/runtime/eta_latest" \
-  --topk "${topk}" \
+  --topk "${internal_topk}" \
+  --q_temperature "${q_temperature}" \
   --host "${retriever_host}" \
   --port "${retriever_port}" \
   --faiss_gpu &
@@ -113,7 +157,8 @@ python -m verl_tool.bilevel_rag.tool_server.server \
   --port "${tool_port}" \
   --workers_per_tool 8 \
   --retriever_url "${retriever_url}" \
-  --topk "${topk}" &
+  --topk "${topk}" \
+  --internal_topk "${internal_topk}" &
 tool_pid=$!
 
 cleanup() {
@@ -217,11 +262,19 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.eta_rl_weight=${eta_rl_weight} \
   +bilevel_rag.retriever_rl_credit=${retriever_rl_credit} \
   +bilevel_rag.posterior_temperature=${posterior_temperature} \
+  +bilevel_rag.q_temperature=${q_temperature} \
   "+bilevel_rag.eta_update_stage_steps=${eta_update_stage_steps}" \
   "+bilevel_rag.eta_update_intervals=${eta_update_intervals}" \
   +bilevel_rag.adapter_save_freq=${adapter_save_freq} \
   +bilevel_rag.retrieval_use_fp16=${retrieval_use_fp16} \
   +bilevel_rag.theta_likelihood_micro_batch_size=${theta_likelihood_micro_batch_size} \
+  +bilevel_rag.theta_likelihood_use_dynamic_bsz=${theta_likelihood_use_dynamic_bsz} \
+  +bilevel_rag.theta_likelihood_sort_rows=${theta_likelihood_sort_rows} \
+  +bilevel_rag.theta_likelihood_max_token_len_per_gpu=${theta_likelihood_max_token_len_per_gpu} \
+  +bilevel_rag.theta_likelihood_adaptive_bsz=${theta_likelihood_adaptive_bsz} \
   +bilevel_rag.max_likelihood_length=${max_likelihood_length} \
+  +bilevel_rag.eta_query_batch_size=${eta_query_batch_size} \
+  +bilevel_rag.post_update_eta_metrics=${post_update_eta_metrics} \
+  +bilevel_rag.post_update_eta_metric_max_events=${post_update_eta_metric_max_events} \
   "$@"
 
