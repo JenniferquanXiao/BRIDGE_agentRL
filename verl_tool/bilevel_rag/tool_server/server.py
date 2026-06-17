@@ -27,8 +27,10 @@ class ActionRequest(BaseModel):
 
 
 class BilevelToolServer:
-    def __init__(self, *, workers_per_tool: int = 8, retriever_url: str, topk: int):
-        self.tool = BilevelSearchRetrievalTool(num_workers=workers_per_tool, retriever_url=retriever_url, topk=topk)
+    def __init__(self, *, workers_per_tool: int = 8, retriever_url: str, topk: int, internal_topk: int | None = None):
+        self.tool = BilevelSearchRetrievalTool(
+            num_workers=workers_per_tool, retriever_url=retriever_url, topk=topk, internal_topk=internal_topk
+        )
         self.start_time = time.time()
         self.app = FastAPI(title="Bilevel RAG Tool Server")
         self._setup_routes()
@@ -74,13 +76,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers_per_tool", type=int, default=8)
     parser.add_argument("--retriever_url", type=str, default="http://127.0.0.1:8000/retrieve")
     parser.add_argument("--topk", type=int, default=3)
+    parser.add_argument("--internal_topk", type=int, default=None)
     return parser
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     args = build_arg_parser().parse_args()
-    server = BilevelToolServer(workers_per_tool=args.workers_per_tool, retriever_url=args.retriever_url, topk=args.topk)
+    server = BilevelToolServer(
+        workers_per_tool=args.workers_per_tool,
+        retriever_url=args.retriever_url,
+        topk=args.topk,
+        internal_topk=args.internal_topk,
+    )
     uvicorn.run(server.app, host=args.host, port=args.port)
 
 

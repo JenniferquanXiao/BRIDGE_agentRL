@@ -9,6 +9,7 @@ from typing import Any
 
 import requests
 import torch
+import torch.nn.functional as F
 
 from verl_tool.bilevel_rag.eta.doc_store import FaissDocVectorStore
 from verl_tool.bilevel_rag.eta.query_encoder import E5QueryEncoder, QueryEncoderConfig
@@ -36,8 +37,8 @@ class BilevelEtaManager:
         model_path = bilevel_cfg.get("retriever_model", "/ephemeral/quan/models/e5-base-v2")
         query_cfg = QueryEncoderConfig(
             model_path=model_path,
-            lora_rank=int(bilevel_cfg.get("lora_rank", 8)),
-            lora_alpha=int(bilevel_cfg.get("lora_alpha", 8)),
+            lora_rank=int(bilevel_cfg.get("lora_rank", 16)),
+            lora_alpha=int(bilevel_cfg.get("lora_alpha", 16)),
             lora_dropout=float(bilevel_cfg.get("lora_dropout", 0.0)),
             init_std=float(bilevel_cfg.get("lora_init_std", 0.02)),
             max_length=int(bilevel_cfg.get("retrieval_query_max_length", 256)),
@@ -52,6 +53,13 @@ class BilevelEtaManager:
         self.eta_weight_decay = float(bilevel_cfg.get("eta_weight_decay", 0.0))
         self.eta_optim = self._build_optimizer()
         self.q_temperature = float(bilevel_cfg.get("q_temperature", 1.0))
+        self.eta_query_batch_size = int(bilevel_cfg.get("eta_query_batch_size", 256))
+        if self.eta_query_batch_size <= 0:
+            raise ValueError("bilevel_rag.eta_query_batch_size must be positive")
+        self.post_update_eta_metrics = bool(bilevel_cfg.get("post_update_eta_metrics", True))
+        self.post_update_eta_metric_max_events = int(bilevel_cfg.get("post_update_eta_metric_max_events", 0))
+        if self.post_update_eta_metric_max_events < 0:
+            raise ValueError("bilevel_rag.post_update_eta_metric_max_events must be non-negative")
         self.eta_rl_weight = float(bilevel_cfg.get("eta_rl_weight", 0.5))
         if self.eta_rl_weight < 0.0 or self.eta_rl_weight > 1.0:
             raise ValueError("bilevel_rag.eta_rl_weight must be in [0, 1]")
@@ -152,6 +160,9 @@ class BilevelEtaManager:
             "eta_update_stage_steps": list(self.eta_update_stage_steps),
             "eta_update_intervals": list(self.eta_update_intervals),
             "q_temperature": self.q_temperature,
+            "eta_query_batch_size": self.eta_query_batch_size,
+            "post_update_eta_metrics": self.post_update_eta_metrics,
+            "post_update_eta_metric_max_events": self.post_update_eta_metric_max_events,
         }
 
     def save_checkpoint(self, global_step_dir: str | Path, *, global_step: int) -> Path:
@@ -192,13 +203,34 @@ class BilevelEtaManager:
         return {"adapter_path": str(adapter_dir)}
 
     def _event_logqs(self, events: list[BilevelEvent]) -> list[torch.Tensor]:
-        per_event = []
-        for event in events:
-            query_emb = self.eta.encode(event.query)[0]
-            doc_embs = self.doc_store.get(event.faiss_indices, device=query_emb.device)
-            log_q = topk_logprobs(query_emb, doc_embs, temperature=self.q_temperature)
-            per_event.append(log_q)
-        return per_event
+        if not events:
+            return []
+        per_event: list[torch.Tensor | None] = [None] * len(events)
+        by_topk: dict[int, list[int]] = {}
+        for idx, event in enumerate(events):
+            by_topk.setdefault(len(event.faiss_indices), []).append(idx)
+
+        for topk, event_indices in by_topk.items():
+            if topk <= 0:
+                raise ValueError("bilevel events must contain at least one FAISS index")
+            for start in range(0, len(event_indices), self.eta_query_batch_size):
+                batch_indices = event_indices[start : start + self.eta_query_batch_size]
+                batch_events = [events[idx] for idx in batch_indices]
+                query_embs = self.eta.encode([event.query for event in batch_events])
+                doc_embs = self.doc_store.get_many(
+                    [event.faiss_indices for event in batch_events],
+                    device=query_embs.device,
+                )
+                query_embs = F.normalize(query_embs.float(), dim=-1)
+                doc_embs = F.normalize(doc_embs.float(), dim=-1)
+                logits = torch.einsum("bkd,bd->bk", doc_embs, query_embs) / self.q_temperature
+                logqs = torch.log_softmax(logits, dim=-1)
+                for offset, event_idx in enumerate(batch_indices):
+                    per_event[event_idx] = logqs[offset]
+
+        if any(log_q is None for log_q in per_event):
+            raise RuntimeError("failed to compute eta logprobs for all events")
+        return [log_q for log_q in per_event if log_q is not None]
 
     @staticmethod
     def _flatten_event_logqs(per_event_logq: list[torch.Tensor], events: list[BilevelEvent]) -> tuple[list[str], list[int], torch.Tensor]:
@@ -348,9 +380,17 @@ class BilevelEtaManager:
         eta_loss.backward()
         self.eta_optim.step()
 
-        with torch.no_grad():
-            post_logqs = self._event_logqs(events)
-            top1_logqs = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, post_logqs, strict=True)])
+        top1_logq_mean: float | None = None
+        if self.post_update_eta_metrics:
+            metric_events = events
+            if self.post_update_eta_metric_max_events > 0:
+                metric_events = events[: self.post_update_eta_metric_max_events]
+            with torch.no_grad():
+                post_logqs = self._event_logqs(metric_events)
+                top1_logqs = torch.stack(
+                    [log_q[event.selected_rank] for event, log_q in zip(metric_events, post_logqs, strict=True)]
+                )
+                top1_logq_mean = float(top1_logqs.mean().detach().cpu())
 
         self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
         metrics = {
@@ -363,8 +403,10 @@ class BilevelEtaManager:
             "bilevel/eta_rl_weight": float(self.eta_rl_weight),
             "bilevel/eta_rl_credit_posterior_topk": float(self.retriever_rl_credit == "posterior_topk"),
             "bilevel/posterior_temperature": float(self.posterior_temperature),
-            "bilevel/eta_top1_logq_mean": float(top1_logqs.mean().detach().cpu()),
+            "bilevel/post_update_eta_metrics": float(self.post_update_eta_metrics),
         }
+        if top1_logq_mean is not None:
+            metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(posterior_metrics)
         return EtaUpdateResult(metrics=metrics)
 

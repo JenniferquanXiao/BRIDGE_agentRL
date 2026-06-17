@@ -21,12 +21,27 @@ logger = logging.getLogger(__name__)
 class BilevelSearchRetrievalTool:
     tool_type = "bilevel_search_retrieval"
 
-    def __init__(self, num_workers: int = 1, retriever_url: str = "http://127.0.0.1:8000/retrieve", topk: int = 3):
+    def __init__(
+        self,
+        num_workers: int = 1,
+        retriever_url: str = "http://127.0.0.1:8000/retrieve",
+        topk: int = 3,
+        internal_topk: int | None = None,
+    ):
         self.num_workers = num_workers
         self.retriever_url = os.getenv("BILEVEL_RETRIEVER_URL", os.getenv("RETRIEVER_URL", retriever_url))
         self.topk = int(os.getenv("BILEVEL_RETRIEVER_TOPK", os.getenv("RETRIEVER_TOPK", str(topk))))
+        internal_default = str(internal_topk if internal_topk is not None else self.topk)
+        self.internal_topk = int(os.getenv("INTERNAL_TOPK", os.getenv("BILEVEL_RETRIEVER_INTERNAL_TOPK", internal_default)))
+        if self.internal_topk < self.topk:
+            raise ValueError(f"internal_topk must be >= topk, got internal_topk={self.internal_topk}, topk={self.topk}")
         self.env_cache: dict[str, dict[str, Any]] = {}
-        logger.info("BilevelSearchRetrievalTool URL=%s topk=%s", self.retriever_url, self.topk)
+        logger.info(
+            "BilevelSearchRetrievalTool URL=%s visible_topk=%s internal_topk=%s",
+            self.retriever_url,
+            self.topk,
+            self.internal_topk,
+        )
 
     def get_usage_inst(self) -> str:
         return "You can search for information by putting your query between <search> and </search> tags."
@@ -106,7 +121,8 @@ class BilevelSearchRetrievalTool:
         else:
             try:
                 search_results = self._batch_search([parsed_query])[0]
-                formatted_results = self._passages2string(search_results)
+                visible_results = search_results[: self.topk]
+                formatted_results = self._passages2string(visible_results)
                 obs_text = f"\n\n<information>{formatted_results.strip()}</information>\n\n"
                 event = self._build_event(
                     trajectory_id=trajectory_id,
@@ -134,7 +150,7 @@ class BilevelSearchRetrievalTool:
         return observation, done, valid
 
     def _batch_search(self, queries: list[str]) -> list[list[dict[str, Any]]]:
-        payload = {"queries": queries, "topk": self.topk, "return_scores": True}
+        payload = {"queries": queries, "topk": self.internal_topk, "return_scores": True}
         timeout = int(os.getenv("RETRIEVER_TIMEOUT", "120"))
         response = requests.post(self.retriever_url, json=payload, timeout=timeout)
         response.raise_for_status()
@@ -177,6 +193,8 @@ class BilevelSearchRetrievalTool:
             "question": question,
             "gold_answers": gold_answers,
             "selected_rank": 0,
+            "visible_topk": self.topk,
+            "internal_topk": self.internal_topk,
             "doc_ids": [str(item.get("doc_id", f"rank:{idx}")) for idx, item in enumerate(retrieval_result)],
             "faiss_indices": [int(item.get("faiss_index", idx)) for idx, item in enumerate(retrieval_result)],
             "contents": contents,

@@ -15,8 +15,8 @@ from transformers import AutoModel, AutoTokenizer
 @dataclass
 class QueryEncoderConfig:
     model_path: str
-    lora_rank: int = 8
-    lora_alpha: int = 8
+    lora_rank: int = 16
+    lora_alpha: int = 16
     lora_dropout: float = 0.0
     target_modules: tuple[str, ...] = ("query", "value")
     init_std: float = 0.02

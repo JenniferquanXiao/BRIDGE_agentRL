@@ -40,6 +40,79 @@ def format_answer_target(gold: Any, answer_format: str = ANSWER_TARGET_FORMAT) -
     raise ValueError(f"Unsupported answer_format: {answer_format}")
 
 
+def _pad_id(tokenizer: Any) -> int:
+    return tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+
+
+def build_unpadded_theta_payload_from_rows(
+    *,
+    tokenizer: Any,
+    rows: dict[str, list[Any]],
+    max_length: int,
+    micro_batch_size: int = 1,
+    answer_format: str = ANSWER_TARGET_FORMAT,
+) -> dict[str, Any]:
+    """Build exact, unpadded likelihood rows with cached component tokenization.
+
+    This preserves the previous tokenization semantics: the rollout prefix plus one
+    information block is tokenized as one context string, and the answer target is
+    tokenized separately before concatenation.
+    """
+
+    input_ids: list[list[int]] = []
+    row_lengths: list[int] = []
+    target_lengths: list[int] = []
+    row_truncated: list[float] = []
+    context_cache: dict[tuple[str, str], list[int]] = {}
+    target_cache: dict[tuple[str, str], list[int]] = {}
+
+    for prefix, doc, gold in zip(
+        rows["prefix_texts"], rows["doc_texts"], rows["gold_answers"], strict=True
+    ):
+        prefix_text = str(prefix)
+        doc_text = str(doc)
+        gold_text = str(gold)
+        context_key = (prefix_text, doc_text)
+        context_ids = context_cache.get(context_key)
+        if context_ids is None:
+            context = prefix_text + _doc_to_information(doc_text)
+            context_ids = tokenizer.encode(context, add_special_tokens=False)
+            context_cache[context_key] = context_ids
+
+        target_key = (gold_text, answer_format)
+        target_ids = target_cache.get(target_key)
+        if target_ids is None:
+            target = format_answer_target(gold_text, answer_format=answer_format)
+            target_ids = tokenizer.encode(target, add_special_tokens=False)
+            target_cache[target_key] = target_ids
+
+        original_context_len = len(context_ids)
+        target_len = len(target_ids)
+        available_context = max(max_length - target_len, 1)
+        trimmed_context_ids = context_ids[-available_context:]
+        full_ids = trimmed_context_ids + target_ids
+        was_truncated = original_context_len > len(trimmed_context_ids) or len(full_ids) > max_length
+        ids = full_ids[:max_length]
+        kept_context_len = min(len(trimmed_context_ids), len(ids))
+        kept_target_len = max(len(ids) - kept_context_len, 0)
+        input_ids.append(ids)
+        row_lengths.append(len(ids))
+        target_lengths.append(kept_target_len)
+        row_truncated.append(float(was_truncated))
+
+    return {
+        "input_ids": input_ids,
+        "row_lengths": row_lengths,
+        "target_lengths": target_lengths,
+        "row_truncated": row_truncated,
+        "event_ids": [str(x) for x in rows["event_ids"]],
+        "candidate_ranks": [int(x) for x in rows["candidate_ranks"]],
+        "micro_batch_size": micro_batch_size,
+        "pad_id": int(_pad_id(tokenizer)),
+        "unpadded": True,
+    }
+
+
 def build_theta_payload_from_rows(
     *,
     tokenizer: Any,
@@ -51,32 +124,27 @@ def build_theta_payload_from_rows(
     micro_batch_size: int = 1,
     answer_format: str = ANSWER_TARGET_FORMAT,
 ) -> dict[str, Any]:
+    unpadded = build_unpadded_theta_payload_from_rows(
+        tokenizer=tokenizer,
+        rows=rows,
+        max_length=max_length,
+        micro_batch_size=micro_batch_size,
+        answer_format=answer_format,
+    )
+    pad_id = int(unpadded["pad_id"])
     input_ids = []
     attention_masks = []
     target_masks = []
 
-    for prefix, doc, gold in zip(
-        rows["prefix_texts"], rows["doc_texts"], rows["gold_answers"], strict=True
+    for ids, row_len, target_len in zip(
+        unpadded["input_ids"], unpadded["row_lengths"], unpadded["target_lengths"], strict=True
     ):
-        context = str(prefix) + _doc_to_information(str(doc))
-        target = format_answer_target(gold, answer_format=answer_format)
-        context_ids = tokenizer.encode(context, add_special_tokens=False)
-        target_ids = tokenizer.encode(target, add_special_tokens=False)
-        # Keep the answer target intact when truncating long prefixes.
-        available_context = max(max_length - len(target_ids), 1)
-        context_ids = context_ids[-available_context:]
-        ids = context_ids + target_ids
-        target_mask = [0] * len(context_ids) + [1] * len(target_ids)
-        pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
-        if len(ids) < max_length:
-            pad = [pad_id] * (max_length - len(ids))
-            ids = ids + pad
-            target_mask = target_mask + [0] * len(pad)
-        else:
-            ids = ids[:max_length]
-            target_mask = target_mask[:max_length]
-        attention_mask = [0 if idx == pad_id and tm == 0 and pos >= len(context_ids) + len(target_ids) else 1 for pos, (idx, tm) in enumerate(zip(ids, target_mask, strict=True))]
-        input_ids.append(ids)
+        pad = [pad_id] * (max_length - len(ids))
+        padded_ids = ids + pad
+        attention_mask = [1] * row_len + [0] * len(pad)
+        target_start = max(row_len - target_len, 0)
+        target_mask = [1 if target_start <= pos < row_len else 0 for pos in range(max_length)]
+        input_ids.append(padded_ids)
         attention_masks.append(attention_mask)
         target_masks.append(target_mask)
 
@@ -85,9 +153,13 @@ def build_theta_payload_from_rows(
         "attention_mask": attention_masks,
         "position_ids": [_position_ids(mask) for mask in attention_masks],
         "target_mask": target_masks,
-        "event_ids": [str(x) for x in rows["event_ids"]],
-        "candidate_ranks": [int(x) for x in rows["candidate_ranks"]],
+        "row_lengths": unpadded["row_lengths"],
+        "target_lengths": unpadded["target_lengths"],
+        "row_truncated": unpadded["row_truncated"],
+        "event_ids": unpadded["event_ids"],
+        "candidate_ranks": unpadded["candidate_ranks"],
         "micro_batch_size": micro_batch_size,
+        "pad_id": pad_id,
     }
     if log_q_penalty is not None:
         payload["log_q_penalty"] = [float(x) for x in log_q_penalty]
@@ -123,4 +195,3 @@ def build_theta_payload_from_events(
 
 def tensor_to_list(value: torch.Tensor) -> list[float]:
     return [float(x) for x in value.detach().cpu().reshape(-1).tolist()]
-

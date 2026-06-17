@@ -68,23 +68,56 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         max_model_len = rollout.get("max_model_len")
         return int(max_model_len or (rollout.prompt_length + rollout.response_length))
 
-    def _compute_theta_logp_rows(self, events) -> torch.Tensor:
+    def _compute_theta_logp_rows(self, events) -> tuple[torch.Tensor, dict[str, float]]:
         rows = build_likelihood_rows(events)
         if not rows["event_ids"]:
-            return torch.empty(0)
+            return torch.empty(0), {"bilevel/theta_likelihood_rows": 0.0}
+        cfg = self.config.get("bilevel_rag", {})
         proto = DataProto.from_dict(
             tensors={},
             non_tensors={key: np.array(value, dtype=object) for key, value in rows.items()},
             meta_info={
                 "temperature": float(self.config.actor_rollout_ref.rollout.temperature),
                 "max_length": self._bilevel_max_length(),
-                "micro_batch_size": int(self.config.get("bilevel_rag", {}).get("theta_likelihood_micro_batch_size", 1)),
+                "micro_batch_size": int(cfg.get("theta_likelihood_micro_batch_size", 1)),
+                "use_dynamic_bsz": bool(cfg.get("theta_likelihood_use_dynamic_bsz", True)),
+                "sort_rows": bool(cfg.get("theta_likelihood_sort_rows", True)),
+                "adaptive_bsz": bool(cfg.get("theta_likelihood_adaptive_bsz", False)),
+                "max_token_len_per_gpu": int(cfg.get("theta_likelihood_max_token_len_per_gpu", 8192)),
             },
         )
         proto, pad_size = pad_dataproto_to_divisor(proto, self.actor_rollout_wg.world_size)
         out = self.actor_rollout_wg.compute_bilevel_logp(proto)
         out = unpad_dataproto(out, pad_size)
-        return out.batch["bilevel_logp"].detach().cpu().float()
+        logp = out.batch["bilevel_logp"].detach().cpu().float()
+        row_lengths = out.batch["bilevel_row_length"].detach().cpu().float()
+        row_truncated = out.batch["bilevel_row_truncated"].detach().cpu().float()
+        metrics = {
+            "bilevel/theta_likelihood_rows": float(logp.numel()),
+            "bilevel/theta_likelihood_seq_len_max": float(row_lengths.max()) if row_lengths.numel() else 0.0,
+            "bilevel/theta_likelihood_seq_len_mean": float(row_lengths.mean()) if row_lengths.numel() else 0.0,
+            "bilevel/theta_likelihood_truncation_frac": float(row_truncated.mean()) if row_truncated.numel() else 0.0,
+        }
+        if "bilevel_row_num_micro_batches" in out.batch:
+            row_num_micro_batches = out.batch["bilevel_row_num_micro_batches"].detach().cpu().float()
+            metrics["bilevel/theta_likelihood_num_micro_batches"] = (
+                float(row_num_micro_batches.max()) if row_num_micro_batches.numel() else 0.0
+            )
+        if "bilevel_row_max_token_len_per_gpu" in out.batch:
+            row_max_token_len = out.batch["bilevel_row_max_token_len_per_gpu"].detach().cpu().float()
+            metrics["bilevel/theta_likelihood_max_token_len_per_gpu"] = (
+                float(row_max_token_len.max()) if row_max_token_len.numel() else 0.0
+            )
+        timing_keys = {
+            "bilevel_row_payload_s": "bilevel/theta_likelihood_payload_s",
+            "bilevel_row_microbatch_prep_s": "bilevel/theta_likelihood_microbatch_prep_s",
+            "bilevel_row_forward_s": "bilevel/theta_likelihood_forward_s",
+        }
+        for tensor_key, metric_key in timing_keys.items():
+            if tensor_key in out.batch:
+                value = out.batch[tensor_key].detach().cpu().float()
+                metrics[metric_key] = float(value.max()) if value.numel() else 0.0
+        return logp, metrics
 
     def _maybe_write_retrieval_audit(self, events, global_step: int, is_last_step: bool) -> dict[str, float]:
         cfg = self.config.get("bilevel_rag", {})
@@ -131,7 +164,8 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             })
             return metrics, batch
 
-        theta_logp_rows = self._compute_theta_logp_rows(events)
+        theta_logp_rows, theta_metrics = self._compute_theta_logp_rows(events)
+        metrics.update(theta_metrics)
         result = eta_manager.update(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
         metrics.update(result.metrics)
         return metrics, batch

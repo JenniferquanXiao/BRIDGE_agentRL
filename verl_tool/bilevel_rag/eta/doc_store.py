@@ -35,3 +35,17 @@ class FaissDocVectorStore:
             tensor = tensor.to(device)
         return F.normalize(tensor.float(), dim=-1)
 
+    def get_many(self, faiss_indices: list[list[int]], device: torch.device | None = None) -> torch.Tensor:
+        if not faiss_indices:
+            return torch.empty(0, 0, 0, device=device) if device is not None else torch.empty(0, 0, 0)
+        topk = len(faiss_indices[0])
+        if topk == 0 or any(len(row) != topk for row in faiss_indices):
+            raise ValueError("faiss_indices must be a non-empty rectangular list")
+        flat = [int(idx) for row in faiss_indices for idx in row]
+        vecs = np.stack([self._reconstruct_one(idx) for idx in flat], axis=0)
+        vecs = vecs.reshape(len(faiss_indices), topk, -1)
+        tensor = torch.from_numpy(vecs)
+        if device is not None:
+            tensor = tensor.to(device)
+        return F.normalize(tensor.float(), dim=-1)
+
