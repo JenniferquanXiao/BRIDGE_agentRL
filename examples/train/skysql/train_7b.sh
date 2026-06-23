@@ -6,7 +6,7 @@ $(pwd)/data/${dataset_name}/test_spider_dk.parquet,\
 $(pwd)/data/${dataset_name}/test_spider_test.parquet,\
 $(pwd)/data/${dataset_name}/test_spider_syn.parquet,\
 $(pwd)/data/${dataset_name}/test_spider_realistic.parquet]
-model_name="models/qwen2.5_coder_7b_instruct"
+model_name="/ephemeral/quan/verl-tool/models/qwen2.5_coder_7b_instruct"
 rl_alg=grpo # gae(ppo) or grpo, if grpo, then better set n>1 otherwise the group norm can not be effective
 n_gpus_per_node=8
 n_nodes=1

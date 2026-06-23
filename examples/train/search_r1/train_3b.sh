@@ -3,7 +3,7 @@
 # Search-R1 style training with verl-tool
 # This script demonstrates how to train an LLM to use search capabilities
 set -x
-export CUDA_VISIBLE_DEVICES=4,5,6,7
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-4,5,6,7}
 export HF_HOME=/ephemeral/quan/hf-cache
 export HF_HUB_CACHE=/ephemeral/quan/hf-cache/hub
 export TRANSFORMERS_CACHE=/ephemeral/quan/hf-cache/transformers
@@ -12,8 +12,8 @@ export TMPDIR=/ephemeral/quan/tmp
 export WANDB_MODE=online
 export WANDB_DIR=/ephemeral/quan/wandb
 export WANDB_CACHE_DIR=/ephemeral/quan/wandb-cache
-export RETRIEVER_PORT=8001
-export RETRIEVER_URL=http://127.0.0.1:8001/retrieve
+export RETRIEVER_PORT=${RETRIEVER_PORT:-8001}
+export RETRIEVER_URL=${RETRIEVER_URL:-http://127.0.0.1:${RETRIEVER_PORT}/retrieve}
 export RETRIEVER_TIMEOUT=${RETRIEVER_TIMEOUT:-120}
 model_name="/ephemeral/quan/models/Qwen2.5-3B"
 train_data="./data/search_r1/training_data/train.parquet"
@@ -23,7 +23,7 @@ n_gpus_per_node=4
 n_nodes=1
 n=16
 total_epochs=15
-total_training_steps=300
+total_training_steps=${TOTAL_TRAINING_STEPS:-300}
 batch_size=512
 ppo_mini_batch_size=64
 max_prompt_length=4096
@@ -36,6 +36,7 @@ enable_agent=True # enable agent for tool use
 strategy="fsdp"
 action_stop_tokens="</search>,</answer>"
 max_turns=2
+tool_call_timeout=${TOOL_CALL_TIMEOUT:-120}
 kl_loss_coef=0.0001
 kl_coef=0
 entropy_coeff=0
@@ -45,7 +46,7 @@ reward_manager=search_r1_qa_em
 ppo_micro_batch_size_per_gpu=1
 log_prob_micro_batch_size_per_gpu=8
 tensor_model_parallel_size=1
-gpu_memory_utilization=0.6 # higher gpu_memory_utilization will likely cause the vllm to OOM and get stuck, so set it to a lower value like 0.4 or 0.5
+gpu_memory_utilization=${GPU_MEMORY_UTILIZATION:-0.6} # higher gpu_memory_utilization may OOM
 do_offload=True # control actor's fsdp.[param|optimizer]_offload and actor_rollout_ref.rollout.fsdp.[param|optimizer]_offload; if gpu_memory_utilization is set to > 0.6, then do_offload should be set to True otherwise it will cause OOM
 use_dynamic_bsz=True # faster
 ulysses_sequence_parallel_size=1 # set to 1 for normal verl behavior, otherwise it will cause OOM
@@ -54,7 +55,7 @@ additional_eos_token_ids=[151645] # <|im_end|> token id
 mask_observations=True # mask observations for kl loss and gradient descent
 enable_mtrl=False # enable multi-turn training
 model_pretty_name=$(echo $model_name | tr '/' '_' | tr '[:upper:]' '[:lower:]')
-run_name_postfix="debug"
+run_name_postfix="${RUN_NAME_POSTFIX:-debug}"
 if [ "$enable_agent" = "True" ]; then
     run_name="${reward_manager}-${strategy}-agent-${model_pretty_name}-${rl_alg}-n${n}-b${batch_size}-${ppo_mini_batch_size}-t${temperature}-lr${lr}${run_name_postfix}"
 else
@@ -126,6 +127,7 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     actor_rollout_ref.agent.max_start_length=$max_prompt_length \
     actor_rollout_ref.agent.max_obs_length=$max_obs_length \
     actor_rollout_ref.agent.max_turns=$max_turns \
+    actor_rollout_ref.agent.tool_call_timeout=$tool_call_timeout \
     actor_rollout_ref.agent.additional_eos_token_ids=$additional_eos_token_ids \
     actor_rollout_ref.agent.mask_observations=$mask_observations \
     actor_rollout_ref.agent.action_stop_tokens=$action_stop_tokens_file \
@@ -158,7 +160,7 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     trainer.logger=['console','wandb'] \
     trainer.project_name=$reward_manager \
     trainer.experiment_name=$run_name \
-    trainer.val_before_train=True \
+    trainer.val_before_train=${VAL_BEFORE_TRAIN:-True} \
     trainer.default_hdfs_dir=null \
     trainer.default_local_dir=/ephemeral/quan/checkpoints/search_r1_qa_em/${run_name} \
     global_profiler.save_path=/ephemeral/quan/outputs/profile \
@@ -166,10 +168,11 @@ PYTHONUNBUFFERED=1 python3 -m verl_tool.trainer.main_ppo \
     trainer.n_gpus_per_node=$n_gpus_per_node \
     trainer.nnodes=$n_nodes \
     +trainer.remove_previous_ckpt_in_save=True \
-    trainer.save_freq=50 \
-    trainer.test_freq=50 \
+    trainer.save_freq=${SAVE_FREQ:-50} \
+    trainer.test_freq=${TEST_FREQ:-50} \
     trainer.total_epochs=$total_epochs \
-    trainer.total_training_steps=$total_training_steps
+    trainer.total_training_steps=$total_training_steps \
+    "$@"
 pkill -9 -P "$retriever_pid" 2>/dev/null || true
 pkill -9 -P "$server_pid" 2>/dev/null || true
 kill -9 "$retriever_pid" "$server_pid" 2>/dev/null || true

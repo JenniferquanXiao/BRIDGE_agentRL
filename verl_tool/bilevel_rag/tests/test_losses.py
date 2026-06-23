@@ -93,6 +93,22 @@ def test_weighted_eta_loss_combines_rl_and_rag_terms():
     torch.testing.assert_close(rag_loss.grad, torch.tensor(0.75))
 
 
+def test_weighted_eta_loss_applies_optional_scales():
+    rl_loss = torch.tensor(2.0, requires_grad=True)
+    rag_loss = torch.tensor(6.0, requires_grad=True)
+    loss = weighted_eta_loss(
+        rl_loss=rl_loss,
+        rag_loss=rag_loss,
+        eta_rl_weight=0.25,
+        rl_scale=10.0,
+        rag_scale=0.5,
+    )
+    torch.testing.assert_close(loss, torch.tensor(7.25))
+    loss.backward()
+    torch.testing.assert_close(rl_loss.grad, torch.tensor(2.5))
+    torch.testing.assert_close(rag_loss.grad, torch.tensor(0.375))
+
+
 def test_weighted_eta_loss_rejects_invalid_lambda():
     try:
         weighted_eta_loss(rl_loss=torch.tensor(1.0), rag_loss=torch.tensor(1.0), eta_rl_weight=1.5)

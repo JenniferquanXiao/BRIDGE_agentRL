@@ -63,6 +63,19 @@ class BilevelEtaManager:
         self.eta_rl_weight = float(bilevel_cfg.get("eta_rl_weight", 0.5))
         if self.eta_rl_weight < 0.0 or self.eta_rl_weight > 1.0:
             raise ValueError("bilevel_rag.eta_rl_weight must be in [0, 1]")
+        self.eta_loss_normalization = str(bilevel_cfg.get("eta_loss_normalization", "none")).strip().lower()
+        if self.eta_loss_normalization not in {"none", "grad_norm"}:
+            raise ValueError("bilevel_rag.eta_loss_normalization must be one of: none, grad_norm")
+        self.eta_loss_norm_ema_beta = float(bilevel_cfg.get("eta_loss_norm_ema_beta", 0.95))
+        if self.eta_loss_norm_ema_beta < 0.0 or self.eta_loss_norm_ema_beta >= 1.0:
+            raise ValueError("bilevel_rag.eta_loss_norm_ema_beta must be in [0, 1)")
+        self.eta_loss_norm_eps = float(bilevel_cfg.get("eta_loss_norm_eps", 1e-8))
+        if self.eta_loss_norm_eps <= 0.0:
+            raise ValueError("bilevel_rag.eta_loss_norm_eps must be positive")
+        self.eta_loss_norm_clip = float(bilevel_cfg.get("eta_loss_norm_clip", 100.0))
+        if self.eta_loss_norm_clip < 0.0:
+            raise ValueError("bilevel_rag.eta_loss_norm_clip must be non-negative")
+        self._eta_loss_norm_ema: dict[str, float | None] = {"rl": None, "rag": None}
         self.retriever_rl_credit = str(bilevel_cfg.get("retriever_rl_credit", "selected"))
         if self.retriever_rl_credit not in {"selected", "posterior_topk"}:
             raise ValueError("bilevel_rag.retriever_rl_credit must be one of: selected, posterior_topk")
@@ -133,12 +146,74 @@ class BilevelEtaManager:
         interval = self.eta_update_interval(global_step)
         return int(global_step) % interval == 0
 
+    def uses_theta_likelihood(self) -> bool:
+        return not (self.eta_rl_weight == 1.0 and self.retriever_rl_credit == "selected")
+
     def _build_optimizer(self) -> torch.optim.Optimizer:
         return torch.optim.AdamW(
             (p for p in self.eta.parameters() if p.requires_grad),
             lr=self.eta_lr,
             weight_decay=self.eta_weight_decay,
         )
+
+    def _trainable_eta_params(self) -> list[torch.nn.Parameter]:
+        return [p for p in self.eta.parameters() if p.requires_grad]
+
+    def _loss_grad_norm(self, loss: torch.Tensor) -> torch.Tensor:
+        grads = torch.autograd.grad(
+            loss,
+            self._trainable_eta_params(),
+            retain_graph=True,
+            allow_unused=True,
+        )
+        total = loss.new_tensor(0.0)
+        for grad in grads:
+            if grad is not None:
+                total = total + grad.detach().float().pow(2).sum()
+        return torch.sqrt(total).detach()
+
+    def _update_loss_norm_ema(self, name: str, value: float) -> float:
+        value = max(float(value), self.eta_loss_norm_eps)
+        previous = self._eta_loss_norm_ema[name]
+        if previous is None:
+            updated = value
+        else:
+            beta = self.eta_loss_norm_ema_beta
+            updated = beta * previous + (1.0 - beta) * value
+        self._eta_loss_norm_ema[name] = updated
+        return updated
+
+    def _eta_loss_scales(
+        self,
+        *,
+        rl_loss: torch.Tensor,
+        rag_loss: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, float]]:
+        one = rl_loss.new_tensor(1.0)
+        if self.eta_loss_normalization == "none":
+            return one, one, {}
+        if self.eta_loss_normalization != "grad_norm":
+            raise ValueError(f"unsupported eta_loss_normalization: {self.eta_loss_normalization}")
+
+        rl_grad_norm = self._loss_grad_norm(rl_loss)
+        rag_grad_norm = self._loss_grad_norm(rag_loss)
+        rl_ema = self._update_loss_norm_ema("rl", float(rl_grad_norm.cpu()))
+        rag_ema = self._update_loss_norm_ema("rag", float(rag_grad_norm.cpu()))
+        rl_scale = one / (one.new_tensor(rl_ema) + self.eta_loss_norm_eps)
+        rag_scale = one / (one.new_tensor(rag_ema) + self.eta_loss_norm_eps)
+        if self.eta_loss_norm_clip > 0.0:
+            rl_scale = rl_scale.clamp(max=self.eta_loss_norm_clip)
+            rag_scale = rag_scale.clamp(max=self.eta_loss_norm_clip)
+        metrics = {
+            "bilevel/eta_loss_normalization_grad_norm": 1.0,
+            "bilevel/eta_rl_grad_norm": float(rl_grad_norm.cpu()),
+            "bilevel/eta_rag_grad_norm": float(rag_grad_norm.cpu()),
+            "bilevel/eta_rl_grad_norm_ema": float(rl_ema),
+            "bilevel/eta_rag_grad_norm_ema": float(rag_ema),
+            "bilevel/eta_rl_loss_scale": float(rl_scale.detach().cpu()),
+            "bilevel/eta_rag_loss_scale": float(rag_scale.detach().cpu()),
+        }
+        return rl_scale.detach(), rag_scale.detach(), metrics
 
     def _checkpoint_metadata(self, *, global_step: int, adapter_dir: Path) -> dict[str, Any]:
         return {
@@ -155,6 +230,11 @@ class BilevelEtaManager:
             "eta_lr": self.eta_lr,
             "eta_weight_decay": self.eta_weight_decay,
             "eta_rl_weight": self.eta_rl_weight,
+            "eta_loss_normalization": self.eta_loss_normalization,
+            "eta_loss_norm_ema_beta": self.eta_loss_norm_ema_beta,
+            "eta_loss_norm_eps": self.eta_loss_norm_eps,
+            "eta_loss_norm_clip": self.eta_loss_norm_clip,
+            "eta_loss_norm_ema": dict(self._eta_loss_norm_ema),
             "retriever_rl_credit": self.retriever_rl_credit,
             "posterior_temperature": self.posterior_temperature,
             "eta_update_stage_steps": list(self.eta_update_stage_steps),
@@ -199,7 +279,13 @@ class BilevelEtaManager:
 
         if metadata_path.exists():
             with open(metadata_path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                metadata = json.load(f)
+            ema_state = metadata.get("eta_loss_norm_ema")
+            if isinstance(ema_state, dict):
+                for key in ("rl", "rag"):
+                    value = ema_state.get(key)
+                    self._eta_loss_norm_ema[key] = None if value is None else float(value)
+            return metadata
         return {"adapter_path": str(adapter_dir)}
 
     def _event_logqs(self, events: list[BilevelEvent]) -> list[torch.Tensor]:
@@ -374,7 +460,17 @@ class BilevelEtaManager:
                 advantage=advantages,
                 weights=event_weights(events, device=self.device),
             )
-        eta_loss = weighted_eta_loss(rl_loss=retriever_rl_loss, rag_loss=rag_loss, eta_rl_weight=self.eta_rl_weight)
+        rl_scale, rag_scale, normalization_metrics = self._eta_loss_scales(
+            rl_loss=retriever_rl_loss,
+            rag_loss=rag_loss,
+        )
+        eta_loss = weighted_eta_loss(
+            rl_loss=retriever_rl_loss,
+            rag_loss=rag_loss,
+            eta_rl_weight=self.eta_rl_weight,
+            rl_scale=rl_scale,
+            rag_scale=rag_scale,
+        )
 
         self.eta_optim.zero_grad()
         eta_loss.backward()
@@ -407,7 +503,74 @@ class BilevelEtaManager:
         }
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
+        metrics.update(normalization_metrics)
         metrics.update(posterior_metrics)
+        return EtaUpdateResult(metrics=metrics)
+
+    def update_rl_only(
+        self,
+        events: list[BilevelEvent],
+        *,
+        global_step: int,
+        is_last_step: bool = False,
+    ) -> EtaUpdateResult:
+        if self.uses_theta_likelihood():
+            raise ValueError("update_rl_only is only valid for eta_rl_weight=1.0 and retriever_rl_credit=selected")
+        if not events:
+            return EtaUpdateResult(metrics={"bilevel/num_events": 0.0})
+
+        logqs = self._event_logqs(events)
+        new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
+        old_top1 = torch.tensor(
+            [
+                self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
+                for event, log_q in zip(events, logqs, strict=True)
+            ],
+            dtype=torch.float32,
+            device=self.device,
+        )
+        advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
+        retriever_rl_loss = clipped_retriever_ppo_loss(
+            new_logprob=new_top1,
+            old_logprob=old_top1,
+            advantage=advantages,
+            weights=event_weights(events, device=self.device),
+        )
+
+        self.eta_optim.zero_grad()
+        retriever_rl_loss.backward()
+        self.eta_optim.step()
+
+        top1_logq_mean: float | None = None
+        if self.post_update_eta_metrics:
+            metric_events = events
+            if self.post_update_eta_metric_max_events > 0:
+                metric_events = events[: self.post_update_eta_metric_max_events]
+            with torch.no_grad():
+                post_logqs = self._event_logqs(metric_events)
+                top1_logqs = torch.stack(
+                    [log_q[event.selected_rank] for event, log_q in zip(metric_events, post_logqs, strict=True)]
+                )
+                top1_logq_mean = float(top1_logqs.mean().detach().cpu())
+
+        self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
+        metrics = {
+            "bilevel/num_events": float(len(events)),
+            "bilevel/eta_update_skipped": 0.0,
+            "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/eta_rl_only": 1.0,
+            "bilevel/theta_likelihood_skipped": 1.0,
+            "bilevel/theta_likelihood_rows": 0.0,
+            "bilevel/eta_marginal_loss": 0.0,
+            "bilevel/eta_rl_loss": float(retriever_rl_loss.detach().cpu()),
+            "bilevel/eta_loss": float(retriever_rl_loss.detach().cpu()),
+            "bilevel/eta_rl_weight": float(self.eta_rl_weight),
+            "bilevel/eta_rl_credit_posterior_topk": 0.0,
+            "bilevel/posterior_temperature": float(self.posterior_temperature),
+            "bilevel/post_update_eta_metrics": float(self.post_update_eta_metrics),
+        }
+        if top1_logq_mean is not None:
+            metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         return EtaUpdateResult(metrics=metrics)
 
     def save_runtime_and_maybe_checkpoint(self, *, global_step: int, is_last_step: bool = False) -> None:

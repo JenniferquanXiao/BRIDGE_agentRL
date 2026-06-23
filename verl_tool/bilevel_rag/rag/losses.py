@@ -206,12 +206,19 @@ def clipped_retriever_ppo_topk_loss(
     return weighted_loss.sum() / denom
 
 
-def weighted_eta_loss(*, rl_loss: torch.Tensor, rag_loss: torch.Tensor, eta_rl_weight: float) -> torch.Tensor:
+def weighted_eta_loss(
+    *,
+    rl_loss: torch.Tensor,
+    rag_loss: torch.Tensor,
+    eta_rl_weight: float,
+    rl_scale: torch.Tensor | float = 1.0,
+    rag_scale: torch.Tensor | float = 1.0,
+) -> torch.Tensor:
     """Combine eta policy-gradient and RAG losses with lambda weighting."""
 
     if eta_rl_weight < 0.0 or eta_rl_weight > 1.0:
         raise ValueError("eta_rl_weight must be in [0, 1]")
-    return eta_rl_weight * rl_loss + (1.0 - eta_rl_weight) * rag_loss
+    return eta_rl_weight * rl_scale * rl_loss + (1.0 - eta_rl_weight) * rag_scale * rag_loss
 
 
 def topk_logprobs(query_emb: torch.Tensor, doc_embs: torch.Tensor, temperature: float = 1.0) -> torch.Tensor:
