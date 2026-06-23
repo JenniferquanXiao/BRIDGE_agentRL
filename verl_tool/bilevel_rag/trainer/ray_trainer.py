@@ -164,6 +164,11 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             })
             return metrics, batch
 
+        if not eta_manager.uses_theta_likelihood():
+            result = eta_manager.update_rl_only(events, global_step=global_step, is_last_step=is_last_step)
+            metrics.update(result.metrics)
+            return metrics, batch
+
         theta_logp_rows, theta_metrics = self._compute_theta_logp_rows(events)
         metrics.update(theta_metrics)
         result = eta_manager.update(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
