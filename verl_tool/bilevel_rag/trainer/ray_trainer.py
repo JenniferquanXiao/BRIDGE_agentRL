@@ -36,7 +36,7 @@ from verl_tool.agent_loop import AgentLoopManager as _DefaultAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import AgentLoopManager as BilevelAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import VerlToolAgentLoop as _BilevelLoopRegistration
 from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
-from verl_tool.bilevel_rag.rag.events import extract_bilevel_events, build_likelihood_rows
+from verl_tool.bilevel_rag.rag.events import build_likelihood_rows, extract_bilevel_events, truncate_bilevel_events
 from verl_tool.bilevel_rag.rag.retrieval_audit import write_retrieval_audit
 from verl_tool.trainer.ppo.metric_util import compute_data_metrics, process_validation_metrics
 from verl_tool.trainer.ppo.ray_trainer import AgentRayPPOTrainer
@@ -153,8 +153,23 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         if not events:
             return {}, batch
 
-        metrics = self._maybe_write_retrieval_audit(events, global_step, is_last_step)
         eta_manager = self._ensure_eta_manager()
+        internal_topk = eta_manager.internal_topk_at(global_step)
+        raw_candidate_count = sum(len(event.faiss_indices) for event in events)
+        events = truncate_bilevel_events(events, internal_topk)
+        metrics = {
+            "bilevel/internal_topk": float(internal_topk),
+            "bilevel/eta_rl_weight": float(eta_manager.eta_rl_weight_at(global_step)),
+            "bilevel/q_temperature": float(eta_manager.q_temperature_at(global_step)),
+            "bilevel/posterior_temperature": float(eta_manager.posterior_temperature_at(global_step)),
+            "bilevel/raw_candidate_count": float(raw_candidate_count),
+            "bilevel/candidate_count": float(sum(len(event.faiss_indices) for event in events)),
+        }
+        if not events:
+            metrics["bilevel/num_events"] = 0.0
+            return metrics, batch
+
+        metrics.update(self._maybe_write_retrieval_audit(events, global_step, is_last_step))
         interval = eta_manager.eta_update_interval(global_step)
         if not eta_manager.should_update(global_step):
             metrics.update({
@@ -164,7 +179,7 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             })
             return metrics, batch
 
-        if not eta_manager.uses_theta_likelihood():
+        if not eta_manager.uses_theta_likelihood(global_step):
             result = eta_manager.update_rl_only(events, global_step=global_step, is_last_step=is_last_step)
             metrics.update(result.metrics)
             return metrics, batch

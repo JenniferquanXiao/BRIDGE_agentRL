@@ -84,6 +84,42 @@ class BilevelEtaManager:
             raise ValueError("bilevel_rag.posterior_temperature must be positive")
         self.adapter_save_freq = int(bilevel_cfg.get("adapter_save_freq", 20))
         self.eta_update_stage_steps, self.eta_update_intervals = self._parse_update_schedule(bilevel_cfg)
+        default_internal_topk = int(bilevel_cfg.get("internal_topk", 10))
+        self.internal_topk_stage_steps, self.internal_topk_values = self._parse_int_value_schedule(
+            bilevel_cfg,
+            stage_key="internal_topk_stage_steps",
+            values_key="internal_topk_values",
+            default_stage_steps=[150],
+            default_values=[default_internal_topk, 20],
+            positive=True,
+        )
+        self.eta_rl_weight_stage_steps, self.eta_rl_weight_values = self._parse_float_value_schedule(
+            bilevel_cfg,
+            stage_key="eta_rl_weight_stage_steps",
+            values_key="eta_rl_weight_values",
+            default_stage_steps=[150],
+            default_values=[self.eta_rl_weight, self.eta_rl_weight],
+            min_value=0.0,
+            max_value=1.0,
+        )
+        self.q_temperature_stage_steps, self.q_temperature_values = self._parse_float_value_schedule(
+            bilevel_cfg,
+            stage_key="q_temperature_stage_steps",
+            values_key="q_temperature_values",
+            default_stage_steps=[150],
+            default_values=[self.q_temperature, self.q_temperature],
+            min_value=0.0,
+            min_exclusive=True,
+        )
+        self.posterior_temperature_stage_steps, self.posterior_temperature_values = self._parse_float_value_schedule(
+            bilevel_cfg,
+            stage_key="posterior_temperature_stage_steps",
+            values_key="posterior_temperature_values",
+            default_stage_steps=[150],
+            default_values=[self.posterior_temperature, self.posterior_temperature],
+            min_value=0.0,
+            min_exclusive=True,
+        )
         self.runtime_dir = Path(bilevel_cfg.get("runtime_dir", "/ephemeral/verl-tool/bilevel-rag/runtime"))
         self.checkpoint_dir = Path(bilevel_cfg.get("checkpoint_dir", "/ephemeral/verl-tool/bilevel-rag/checkpoints"))
         self.reload_url = bilevel_cfg.get("reload_url")
@@ -111,6 +147,80 @@ class BilevelEtaManager:
         except (TypeError, ValueError) as exc:
             raise ValueError(f"bilevel_rag.{name} must be an int sequence") from exc
 
+    @staticmethod
+    def _parse_float_sequence(value: Any, *, name: str) -> list[float]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("[") and text.endswith("]"):
+                text = text[1:-1].strip()
+            if not text:
+                return []
+            parts = [part.strip() for part in text.split(",")]
+        elif isinstance(value, (list, tuple)) or (hasattr(value, "__iter__") and not isinstance(value, (bytes, dict))):
+            parts = list(value)
+        else:
+            parts = [value]
+        try:
+            return [float(part) for part in parts if str(part).strip()]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"bilevel_rag.{name} must be a float sequence") from exc
+
+    @staticmethod
+    def _validate_schedule_lengths(stage_steps: list[int], values: list[Any], *, stage_key: str, values_key: str) -> None:
+        if len(values) != len(stage_steps) + 1:
+            raise ValueError(f"bilevel_rag.{values_key} must have exactly one more value than bilevel_rag.{stage_key}")
+        if any(step <= 0 for step in stage_steps):
+            raise ValueError(f"bilevel_rag.{stage_key} must contain positive global steps")
+        if any(curr >= nxt for curr, nxt in zip(stage_steps, stage_steps[1:])):
+            raise ValueError(f"bilevel_rag.{stage_key} must be strictly increasing")
+
+    @classmethod
+    def _parse_int_value_schedule(
+        cls,
+        bilevel_cfg: Any,
+        *,
+        stage_key: str,
+        values_key: str,
+        default_stage_steps: list[int],
+        default_values: list[int],
+        positive: bool = False,
+    ) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        stage_steps = cls._parse_int_sequence(bilevel_cfg.get(stage_key, default_stage_steps), name=stage_key)
+        values = cls._parse_int_sequence(bilevel_cfg.get(values_key, default_values), name=values_key)
+        cls._validate_schedule_lengths(stage_steps, values, stage_key=stage_key, values_key=values_key)
+        if positive and any(value <= 0 for value in values):
+            raise ValueError(f"bilevel_rag.{values_key} must contain positive values")
+        return tuple(stage_steps), tuple(values)
+
+    @classmethod
+    def _parse_float_value_schedule(
+        cls,
+        bilevel_cfg: Any,
+        *,
+        stage_key: str,
+        values_key: str,
+        default_stage_steps: list[int],
+        default_values: list[float],
+        min_value: float | None = None,
+        max_value: float | None = None,
+        min_exclusive: bool = False,
+    ) -> tuple[tuple[int, ...], tuple[float, ...]]:
+        stage_steps = cls._parse_int_sequence(bilevel_cfg.get(stage_key, default_stage_steps), name=stage_key)
+        values = cls._parse_float_sequence(bilevel_cfg.get(values_key, default_values), name=values_key)
+        cls._validate_schedule_lengths(stage_steps, values, stage_key=stage_key, values_key=values_key)
+        if min_value is not None:
+            if min_exclusive and any(value <= min_value for value in values):
+                raise ValueError(f"bilevel_rag.{values_key} must contain values > {min_value}")
+            if not min_exclusive and any(value < min_value for value in values):
+                raise ValueError(f"bilevel_rag.{values_key} must contain values >= {min_value}")
+        if max_value is not None and any(value > max_value for value in values):
+            raise ValueError(f"bilevel_rag.{values_key} must contain values <= {max_value}")
+        return tuple(stage_steps), tuple(values)
+
     @classmethod
     def _parse_update_schedule(cls, bilevel_cfg: Any) -> tuple[tuple[int, ...], tuple[int, ...]]:
         stage_steps = cls._parse_int_sequence(
@@ -136,18 +246,45 @@ class BilevelEtaManager:
             raise ValueError("bilevel_rag.eta_update_intervals must contain positive intervals")
         return tuple(stage_steps), tuple(intervals)
 
+    @staticmethod
+    def _scheduled_value(stage_steps: tuple[int, ...], values: tuple[Any, ...], global_step: int) -> Any:
+        for boundary, value in zip(stage_steps, values):
+            if global_step <= boundary:
+                return value
+        return values[-1]
+
     def eta_update_interval(self, global_step: int) -> int:
         for boundary, interval in zip(self.eta_update_stage_steps, self.eta_update_intervals):
             if global_step <= boundary:
                 return int(interval)
         return int(self.eta_update_intervals[-1])
 
+    def internal_topk_at(self, global_step: int) -> int:
+        return int(self._scheduled_value(self.internal_topk_stage_steps, self.internal_topk_values, global_step))
+
+    def eta_rl_weight_at(self, global_step: int) -> float:
+        return float(self._scheduled_value(self.eta_rl_weight_stage_steps, self.eta_rl_weight_values, global_step))
+
+    def q_temperature_at(self, global_step: int) -> float:
+        return float(self._scheduled_value(self.q_temperature_stage_steps, self.q_temperature_values, global_step))
+
+    def posterior_temperature_at(self, global_step: int) -> float:
+        return float(
+            self._scheduled_value(self.posterior_temperature_stage_steps, self.posterior_temperature_values, global_step)
+        )
+
+    def apply_scheduled_values(self, global_step: int) -> None:
+        self.eta_rl_weight = self.eta_rl_weight_at(global_step)
+        self.q_temperature = self.q_temperature_at(global_step)
+        self.posterior_temperature = self.posterior_temperature_at(global_step)
+
     def should_update(self, global_step: int) -> bool:
         interval = self.eta_update_interval(global_step)
         return int(global_step) % interval == 0
 
-    def uses_theta_likelihood(self) -> bool:
-        return not (self.eta_rl_weight == 1.0 and self.retriever_rl_credit == "selected")
+    def uses_theta_likelihood(self, global_step: int | None = None) -> bool:
+        eta_rl_weight = self.eta_rl_weight if global_step is None else self.eta_rl_weight_at(global_step)
+        return not (abs(eta_rl_weight - 1.0) < 1e-12 and self.retriever_rl_credit == "selected")
 
     def _build_optimizer(self) -> torch.optim.Optimizer:
         return torch.optim.AdamW(
@@ -230,6 +367,14 @@ class BilevelEtaManager:
             "eta_lr": self.eta_lr,
             "eta_weight_decay": self.eta_weight_decay,
             "eta_rl_weight": self.eta_rl_weight,
+            "internal_topk_stage_steps": list(self.internal_topk_stage_steps),
+            "internal_topk_values": list(self.internal_topk_values),
+            "eta_rl_weight_stage_steps": list(self.eta_rl_weight_stage_steps),
+            "eta_rl_weight_values": list(self.eta_rl_weight_values),
+            "q_temperature_stage_steps": list(self.q_temperature_stage_steps),
+            "q_temperature_values": list(self.q_temperature_values),
+            "posterior_temperature_stage_steps": list(self.posterior_temperature_stage_steps),
+            "posterior_temperature_values": list(self.posterior_temperature_values),
             "eta_loss_normalization": self.eta_loss_normalization,
             "eta_loss_norm_ema_beta": self.eta_loss_norm_ema_beta,
             "eta_loss_norm_eps": self.eta_loss_norm_eps,
@@ -400,6 +545,7 @@ class BilevelEtaManager:
         if not events:
             return EtaUpdateResult(metrics={"bilevel/num_events": 0.0})
 
+        self.apply_scheduled_values(global_step)
         theta_logp_rows = theta_logp_rows.to(self.device).detach().float()
         logqs = self._event_logqs(events)
         event_ids, ranks, logq_rows = self._flatten_event_logqs(logqs, events)
@@ -493,6 +639,8 @@ class BilevelEtaManager:
             "bilevel/num_events": float(len(events)),
             "bilevel/eta_update_skipped": 0.0,
             "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/internal_topk": float(self.internal_topk_at(global_step)),
+            "bilevel/q_temperature": float(self.q_temperature),
             "bilevel/eta_marginal_loss": float(rag_loss.detach().cpu()),
             "bilevel/eta_rl_loss": float(retriever_rl_loss.detach().cpu()),
             "bilevel/eta_loss": float(eta_loss.detach().cpu()),
@@ -514,7 +662,8 @@ class BilevelEtaManager:
         global_step: int,
         is_last_step: bool = False,
     ) -> EtaUpdateResult:
-        if self.uses_theta_likelihood():
+        self.apply_scheduled_values(global_step)
+        if self.uses_theta_likelihood(global_step):
             raise ValueError("update_rl_only is only valid for eta_rl_weight=1.0 and retriever_rl_credit=selected")
         if not events:
             return EtaUpdateResult(metrics={"bilevel/num_events": 0.0})
@@ -558,6 +707,8 @@ class BilevelEtaManager:
             "bilevel/num_events": float(len(events)),
             "bilevel/eta_update_skipped": 0.0,
             "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/internal_topk": float(self.internal_topk_at(global_step)),
+            "bilevel/q_temperature": float(self.q_temperature),
             "bilevel/eta_rl_only": 1.0,
             "bilevel/theta_likelihood_skipped": 1.0,
             "bilevel/theta_likelihood_rows": 0.0,
@@ -579,7 +730,11 @@ class BilevelEtaManager:
         if self.reload_url:
             response = requests.post(
                 self.reload_url,
-                json={"adapter_path": str(latest_path), "version": f"global_step_{global_step}"},
+                json={
+                    "adapter_path": str(latest_path),
+                    "version": f"global_step_{global_step}",
+                    "q_temperature": float(self.q_temperature),
+                },
                 timeout=60,
             )
             response.raise_for_status()

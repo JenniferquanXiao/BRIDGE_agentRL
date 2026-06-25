@@ -39,6 +39,7 @@ class QueryRequest(BaseModel):
 class ReloadAdapterRequest(BaseModel):
     adapter_path: str
     version: str | None = None
+    q_temperature: float | None = None
 
 
 class RetrievalConfig:
@@ -109,15 +110,24 @@ class BilevelDenseRetriever:
         encoder.eval().to(device)
         return encoder
 
-    def reload_adapter(self, adapter_path: str, version: str | None = None) -> dict[str, Any]:
+    def reload_adapter(self, adapter_path: str, version: str | None = None, q_temperature: float | None = None) -> dict[str, Any]:
         if not Path(adapter_path).exists():
             raise FileNotFoundError(f"adapter_path does not exist: {adapter_path}")
         old_encoder = self.encoder
         self.encoder = self._load_encoder(adapter_path)
+        if q_temperature is not None:
+            if q_temperature <= 0.0:
+                raise ValueError("q_temperature must be positive")
+            self.config.q_temperature = float(q_temperature)
         self.adapter_version = version or str(Path(adapter_path).resolve())
         del old_encoder
         torch.cuda.empty_cache()
-        return {"status": "ok", "adapter_path": adapter_path, "version": self.adapter_version}
+        return {
+            "status": "ok",
+            "adapter_path": adapter_path,
+            "version": self.adapter_version,
+            "q_temperature": self.config.q_temperature,
+        }
 
     @torch.no_grad()
     def _encode(self, queries: list[str]) -> np.ndarray:
@@ -194,7 +204,7 @@ def reload_adapter(request: ReloadAdapterRequest):
     if retriever is None:
         raise HTTPException(status_code=503, detail="retriever not initialized")
     try:
-        return retriever.reload_adapter(request.adapter_path, request.version)
+        return retriever.reload_adapter(request.adapter_path, request.version, request.q_temperature)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
