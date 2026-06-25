@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -136,6 +136,30 @@ def extract_bilevel_events(batch: Any, max_gold_answers: int = 4) -> list[Bileve
     for event in events:
         event.weight = 1.0 / max(counts[event.trajectory_id], 1)
     return events
+
+
+def truncate_bilevel_events(events: list[BilevelEvent], internal_topk: int) -> list[BilevelEvent]:
+    """Keep only the scheduled candidate prefix used by eta/RAG optimization."""
+
+    if internal_topk <= 0:
+        raise ValueError("internal_topk must be positive")
+
+    truncated = []
+    for event in events:
+        limit = min(internal_topk, len(event.faiss_indices), len(event.contents))
+        if limit <= 0 or event.selected_rank >= limit:
+            continue
+        truncated.append(
+            replace(
+                event,
+                doc_ids=event.doc_ids[:limit],
+                faiss_indices=event.faiss_indices[:limit],
+                contents=event.contents[:limit],
+                scores=event.scores[:limit],
+                old_logprobs=event.old_logprobs[:limit],
+            )
+        )
+    return truncated
 
 
 def build_likelihood_rows(events: list[BilevelEvent]) -> dict[str, list[Any]]:

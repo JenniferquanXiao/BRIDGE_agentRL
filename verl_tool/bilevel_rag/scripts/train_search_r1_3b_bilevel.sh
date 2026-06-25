@@ -43,7 +43,9 @@ corpus_file=${CORPUS_FILE:-./data/search_r1/retriever_index/wiki-18.jsonl}
 retriever_model=${RETRIEVER_MODEL:-/ephemeral/quan/models/e5-base-v2}
 runtime_root=${BILEVEL_RUNTIME_ROOT:-/ephemeral/verl-tool/bilevel-rag}
 topk=${TOPK:-3}
-internal_topk=${INTERNAL_TOPK:-${topk}}
+internal_topk=${INTERNAL_TOPK:-10}
+internal_topk_stage_steps=${INTERNAL_TOPK_STAGE_STEPS:-[150]}
+internal_topk_values=${INTERNAL_TOPK_VALUES:-[${internal_topk},20]}
 rl_alg=${RL_ALG:-grpo}
 rollout_n=${ROLLOUT_N:-16}
 train_batch_size=${TRAIN_BATCH_SIZE:-512}
@@ -72,10 +74,33 @@ gpu_memory_utilization=${GPU_MEMORY_UTILIZATION:-0.6}
 actor_lr=${ACTOR_LR:-1e-6}
 critic_lr=${CRITIC_LR:-1e-5}
 eta_lr=${ETA_LR:-1e-5}
-eta_rl_weight=${ETA_RL_WEIGHT:-0.5}
+eta_rl_weight=${ETA_RL_WEIGHT:-0.8}
+eta_rl_weight_stage_steps=${ETA_RL_WEIGHT_STAGE_STEPS:-[150]}
+eta_rl_weight_values=${ETA_RL_WEIGHT_VALUES:-[${eta_rl_weight},${eta_rl_weight}]}
+eta_loss_normalization=${ETA_LOSS_NORMALIZATION:-none}
+eta_loss_norm_ema_beta=${ETA_LOSS_NORM_EMA_BETA:-0.95}
+eta_loss_norm_eps=${ETA_LOSS_NORM_EPS:-1e-8}
+eta_loss_norm_clip=${ETA_LOSS_NORM_CLIP:-100.0}
 retriever_rl_credit=${RETRIEVER_RL_CREDIT:-posterior_topk}
-posterior_temperature=${POSTERIOR_TEMPERATURE:-1.0}
-q_temperature=${Q_TEMPERATURE:-1.0}
+posterior_temperature=${POSTERIOR_TEMPERATURE:-0.5}
+posterior_temperature_stage_steps=${POSTERIOR_TEMPERATURE_STAGE_STEPS:-[150]}
+posterior_temperature_values=${POSTERIOR_TEMPERATURE_VALUES:-[${posterior_temperature},${posterior_temperature}]}
+q_temperature=${Q_TEMPERATURE:-0.4}
+q_temperature_stage_steps=${Q_TEMPERATURE_STAGE_STEPS:-[150]}
+q_temperature_values=${Q_TEMPERATURE_VALUES:-[${q_temperature},${q_temperature}]}
+if [[ -z "${Q_TEMPERATURE:-}" ]]; then
+  q_temperature=$(python - "${q_temperature_values}" <<'PY_QTEMP'
+import sys
+text = sys.argv[1].strip()
+if text.startswith("[") and text.endswith("]"):
+    text = text[1:-1]
+values = [float(part.strip()) for part in text.split(",") if part.strip()]
+if not values:
+    raise SystemExit("Q_TEMPERATURE_VALUES must contain at least one value")
+print(values[0])
+PY_QTEMP
+)
+fi
 eta_update_stage_steps=${ETA_UPDATE_STAGE_STEPS:-[25,100]}
 eta_update_intervals=${ETA_UPDATE_INTERVALS:-[2,4,8]}
 kl_loss_coef=${KL_LOSS_COEF:-0.0001}
@@ -104,8 +129,20 @@ max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-512}
 eta_query_batch_size=${ETA_QUERY_BATCH_SIZE:-256}
 post_update_eta_metrics=${POST_UPDATE_ETA_METRICS:-true}
 post_update_eta_metric_max_events=${POST_UPDATE_ETA_METRIC_MAX_EVENTS:-512}
-if (( internal_topk < topk )); then
-  echo "INTERNAL_TOPK must be >= TOPK, got INTERNAL_TOPK=${internal_topk}, TOPK=${topk}" >&2
+server_internal_topk=$(python - "${internal_topk_values}" <<'PY_TOPK'
+import sys
+text = sys.argv[1].strip()
+if text.startswith("[") and text.endswith("]"):
+    text = text[1:-1]
+values = [int(part.strip()) for part in text.split(",") if part.strip()]
+if not values:
+    raise SystemExit("INTERNAL_TOPK_VALUES must contain at least one integer")
+print(max(values))
+PY_TOPK
+)
+
+if (( server_internal_topk < topk )); then
+  echo "max(INTERNAL_TOPK_VALUES) must be >= TOPK, got ${server_internal_topk}, TOPK=${topk}" >&2
   exit 1
 fi
 
@@ -145,7 +182,7 @@ python -m verl_tool.bilevel_rag.retrieval.server \
   --corpus_path "${corpus_file}" \
   --retriever_model "${retriever_model}" \
   --eta_adapter_path "${runtime_root}/runtime/eta_latest" \
-  --topk "${internal_topk}" \
+  --topk "${server_internal_topk}" \
   --q_temperature "${q_temperature}" \
   --host "${retriever_host}" \
   --port "${retriever_port}" \
@@ -158,7 +195,7 @@ python -m verl_tool.bilevel_rag.tool_server.server \
   --workers_per_tool 8 \
   --retriever_url "${retriever_url}" \
   --topk "${topk}" \
-  --internal_topk "${internal_topk}" &
+  --internal_topk "${server_internal_topk}" &
 tool_pid=$!
 
 cleanup() {
@@ -259,10 +296,23 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.reload_url="${reload_url}" \
   +bilevel_rag.eta_lr=${eta_lr} \
   +bilevel_rag.eta_weight_decay=0.0 \
+  +bilevel_rag.internal_topk=${internal_topk} \
+  "+bilevel_rag.internal_topk_stage_steps=${internal_topk_stage_steps}" \
+  "+bilevel_rag.internal_topk_values=${internal_topk_values}" \
   +bilevel_rag.eta_rl_weight=${eta_rl_weight} \
+  "+bilevel_rag.eta_rl_weight_stage_steps=${eta_rl_weight_stage_steps}" \
+  "+bilevel_rag.eta_rl_weight_values=${eta_rl_weight_values}" \
+  +bilevel_rag.eta_loss_normalization=${eta_loss_normalization} \
+  +bilevel_rag.eta_loss_norm_ema_beta=${eta_loss_norm_ema_beta} \
+  +bilevel_rag.eta_loss_norm_eps=${eta_loss_norm_eps} \
+  +bilevel_rag.eta_loss_norm_clip=${eta_loss_norm_clip} \
   +bilevel_rag.retriever_rl_credit=${retriever_rl_credit} \
   +bilevel_rag.posterior_temperature=${posterior_temperature} \
+  "+bilevel_rag.posterior_temperature_stage_steps=${posterior_temperature_stage_steps}" \
+  "+bilevel_rag.posterior_temperature_values=${posterior_temperature_values}" \
   +bilevel_rag.q_temperature=${q_temperature} \
+  "+bilevel_rag.q_temperature_stage_steps=${q_temperature_stage_steps}" \
+  "+bilevel_rag.q_temperature_values=${q_temperature_values}" \
   "+bilevel_rag.eta_update_stage_steps=${eta_update_stage_steps}" \
   "+bilevel_rag.eta_update_intervals=${eta_update_intervals}" \
   +bilevel_rag.adapter_save_freq=${adapter_save_freq} \
