@@ -129,6 +129,18 @@ max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-512}
 eta_query_batch_size=${ETA_QUERY_BATCH_SIZE:-256}
 post_update_eta_metrics=${POST_UPDATE_ETA_METRICS:-true}
 post_update_eta_metric_max_events=${POST_UPDATE_ETA_METRIC_MAX_EVENTS:-512}
+freeze_theta=${FREEZE_THETA:-false}
+disable_eta_updates=${DISABLE_ETA_UPDATES:-false}
+allow_missing_eta_checkpoint=${ALLOW_MISSING_ETA_CHECKPOINT:-false}
+initial_eta_adapter_path=${INITIAL_ETA_ADAPTER_PATH:-null}
+server_eta_adapter_path="${runtime_root}/runtime/eta_latest"
+if [[ -n "${initial_eta_adapter_path}" && "${initial_eta_adapter_path}" != "null" && "${initial_eta_adapter_path}" != "None" ]]; then
+  if [[ ! -d "${initial_eta_adapter_path}" ]]; then
+    echo "INITIAL_ETA_ADAPTER_PATH does not exist or is not a directory: ${initial_eta_adapter_path}" >&2
+    exit 1
+  fi
+  server_eta_adapter_path="${initial_eta_adapter_path}"
+fi
 server_internal_topk=$(python - "${internal_topk_values}" <<'PY_TOPK'
 import sys
 text = sys.argv[1].strip()
@@ -181,7 +193,7 @@ python -m verl_tool.bilevel_rag.retrieval.server \
   --index_path "${index_file}" \
   --corpus_path "${corpus_file}" \
   --retriever_model "${retriever_model}" \
-  --eta_adapter_path "${runtime_root}/runtime/eta_latest" \
+  --eta_adapter_path "${server_eta_adapter_path}" \
   --topk "${server_internal_topk}" \
   --q_temperature "${q_temperature}" \
   --host "${retriever_host}" \
@@ -294,6 +306,10 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.runtime_dir="${runtime_root}/runtime" \
   +bilevel_rag.checkpoint_dir="${runtime_root}/checkpoints" \
   +bilevel_rag.reload_url="${reload_url}" \
+  +bilevel_rag.initial_eta_adapter_path="${initial_eta_adapter_path}" \
+  +bilevel_rag.freeze_theta=${freeze_theta} \
+  +bilevel_rag.disable_eta_updates=${disable_eta_updates} \
+  +bilevel_rag.allow_missing_eta_checkpoint=${allow_missing_eta_checkpoint} \
   +bilevel_rag.eta_lr=${eta_lr} \
   +bilevel_rag.eta_weight_decay=0.0 \
   +bilevel_rag.internal_topk=${internal_topk} \

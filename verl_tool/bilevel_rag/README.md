@@ -55,6 +55,42 @@ Ray is configured with a short path:
 This keeps Ray Unix socket paths short while storing the actual files on
 `/ephemeral`.
 
+## Best Checkpoint Packages
+
+The checkpoint packages below are not tracked by git, but they are the current
+canonical artifact folders for reproduction and downstream analysis.
+
+```text
+/ephemeral/verl-tool/bilevel-rag/best-checkpoints/latest-best
+```
+
+Current best bilevel RAG package:
+
+- Selected checkpoint: `global_step_225`
+- Best average validation score: `40.3`
+- Main model checkpoint: `theta_global_step_225/`
+- Eta LoRA adapter: `eta_global_step_225/`
+- Package README:
+  `/ephemeral/verl-tool/bilevel-rag/best-checkpoints/latest-best/README.md`
+
+```text
+/ephemeral/verl-tool/bilevel-rag/best-checkpoints/search-r1-reproduction-step250-timeout120
+```
+
+Current Search-R1 reproduction package:
+
+- Selected checkpoint: `global_step_250`
+- Best average validation score in the package: `35.1`
+- Main model checkpoint: `theta_global_step_250/`
+- Package README:
+  `/ephemeral/verl-tool/bilevel-rag/best-checkpoints/search-r1-reproduction-step250-timeout120/README.md`
+
+The earlier Search-R1 step-150 package is also preserved at:
+
+```text
+/ephemeral/verl-tool/bilevel-rag/best-checkpoints/search-r1-reproduction-step150-timeout120
+```
+
 ## Fresh Search-R1 Bilevel Run
 
 This command runs a fresh 0-to-100 Search-R1-scale bilevel experiment on
