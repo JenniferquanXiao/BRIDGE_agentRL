@@ -153,15 +153,26 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         if not events:
             return {}, batch
 
-        eta_manager = self._ensure_eta_manager()
-        internal_topk = eta_manager.internal_topk_at(global_step)
+        cfg = self.config.get("bilevel_rag", {})
+        eta_updates_disabled = bool(cfg.get("disable_eta_updates", False))
+        eta_manager = None if eta_updates_disabled else self._ensure_eta_manager()
+        if eta_manager is None:
+            internal_topk = int(cfg.get("internal_topk", 10))
+            eta_rl_weight = float(cfg.get("eta_rl_weight", 0.0))
+            q_temperature = float(cfg.get("q_temperature", 1.0))
+            posterior_temperature = float(cfg.get("posterior_temperature", 1.0))
+        else:
+            internal_topk = eta_manager.internal_topk_at(global_step)
+            eta_rl_weight = eta_manager.eta_rl_weight_at(global_step)
+            q_temperature = eta_manager.q_temperature_at(global_step)
+            posterior_temperature = eta_manager.posterior_temperature_at(global_step)
         raw_candidate_count = sum(len(event.faiss_indices) for event in events)
         events = truncate_bilevel_events(events, internal_topk)
         metrics = {
             "bilevel/internal_topk": float(internal_topk),
-            "bilevel/eta_rl_weight": float(eta_manager.eta_rl_weight_at(global_step)),
-            "bilevel/q_temperature": float(eta_manager.q_temperature_at(global_step)),
-            "bilevel/posterior_temperature": float(eta_manager.posterior_temperature_at(global_step)),
+            "bilevel/eta_rl_weight": float(eta_rl_weight),
+            "bilevel/q_temperature": float(q_temperature),
+            "bilevel/posterior_temperature": float(posterior_temperature),
             "bilevel/raw_candidate_count": float(raw_candidate_count),
             "bilevel/candidate_count": float(sum(len(event.faiss_indices) for event in events)),
         }
@@ -170,6 +181,16 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             return metrics, batch
 
         metrics.update(self._maybe_write_retrieval_audit(events, global_step, is_last_step))
+        if eta_updates_disabled:
+            metrics.update({
+                "bilevel/num_events": float(len(events)),
+                "bilevel/eta_update_skipped": 1.0,
+                "bilevel/eta_updates_disabled": 1.0,
+            })
+            return metrics, batch
+
+        if eta_manager is None:
+            raise RuntimeError("eta manager missing while eta updates are enabled")
         interval = eta_manager.eta_update_interval(global_step)
         if not eta_manager.should_update(global_step):
             metrics.update({
@@ -214,7 +235,16 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             return
         global_step_dir = self._loaded_global_step_checkpoint_dir()
         eta_manager = self._ensure_eta_manager()
-        metadata = eta_manager.load_checkpoint(global_step_dir)
+        try:
+            metadata = eta_manager.load_checkpoint(global_step_dir)
+        except FileNotFoundError:
+            if not bool(self.config.get("bilevel_rag", {}).get("allow_missing_eta_checkpoint", False)):
+                raise
+            metadata = {"global_step": self.global_steps, "adapter_path": "fresh_or_initial_eta"}
+            print(
+                "No bilevel eta checkpoint found in resumed theta checkpoint; "
+                "initialized eta from bilevel_rag.initial_eta_adapter_path or a fresh adapter."
+            )
         if metadata.get("global_step") is not None and int(metadata["global_step"]) != int(self.global_steps):
             raise ValueError(
                 f"Bilevel eta checkpoint step {metadata['global_step']} does not match trainer step {self.global_steps}"
@@ -438,16 +468,21 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
                         bilevel_metrics, batch = self._run_bilevel_updates(batch, self.global_steps, is_last_step)
                         metrics.update(bilevel_metrics)
 
-                    if self.use_critic:
+                    freeze_theta = bool(self.config.get("bilevel_rag", {}).get("freeze_theta", False))
+                    if self.use_critic and not freeze_theta:
                         with marked_timer("update_critic", timing_raw, color="pink"):
                             critic_output = self.critic_wg.update_critic(batch)
                         metrics.update(reduce_metrics(critic_output.meta_info["metrics"]))
+                    elif self.use_critic:
+                        metrics["bilevel/critic_update_skipped_freeze_theta"] = 1.0
 
-                    if self.config.trainer.critic_warmup <= self.global_steps:
+                    if self.config.trainer.critic_warmup <= self.global_steps and not freeze_theta:
                         with marked_timer("update_actor", timing_raw, color="red"):
                             batch.meta_info["multi_turn"] = self.config.actor_rollout_ref.rollout.multi_turn.enable
                             actor_output = self.actor_rollout_wg.update_actor(batch)
                         metrics.update(reduce_metrics(actor_output.meta_info["metrics"]))
+                    elif freeze_theta:
+                        metrics["bilevel/theta_update_skipped_freeze_theta"] = 1.0
 
                     rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
                     if rollout_data_dir:

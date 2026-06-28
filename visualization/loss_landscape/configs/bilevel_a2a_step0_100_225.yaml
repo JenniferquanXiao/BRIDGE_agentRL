@@ -1,0 +1,82 @@
+run:
+  display_name: BRIDGE
+  name: bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502
+  checkpoint_root: /ephemeral/quan/checkpoints/bilevel_rag/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502
+  log_path: /ephemeral/quan/logs/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502.log
+  validation_dump_dir: /ephemeral/quan/trajectory_dumps/bilevel_rag/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502/validation
+  retrieval_audit_dir: /ephemeral/quan/trajectory_dumps/bilevel_rag/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502/retrieval_audit
+  corpus_path: ./data/search_r1/retriever_index/wiki-18.jsonl
+  index_path: ./data/search_r1/retriever_index/e5_Flat.index
+
+models:
+  base_actor_model: /ephemeral/quan/models/Qwen2.5-3B
+  base_retriever_model: /ephemeral/quan/models/e5-base-v2
+  step0_eta: fresh_noop_adapter
+
+centers:
+  - id: step0
+    kind: initialization
+    theta_path: /ephemeral/quan/models/Qwen2.5-3B
+    eta_path: fresh_noop_adapter
+  - id: step100
+    kind: checkpoint
+    checkpoint_path: /ephemeral/quan/checkpoints/bilevel_rag/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502/global_step_100
+  - id: step225
+    kind: checkpoint
+    checkpoint_path: /ephemeral/quan/checkpoints/bilevel_rag/bilevel-a2a-50step-rollout8-visible3-internal10-eta5e5-rl07-qtemp05-lora16-gpus0123-20260615_160502/global_step_225
+
+projection:
+  fixed_axes_across_centers: true
+  checkpoint_steps_for_trajectory:
+    - 25
+    - 50
+    - 75
+    - 100
+    - 125
+    - 150
+    - 175
+    - 200
+    - 225
+    - 250
+  theta_axes:
+    primary: base_to_step225
+    secondary: none
+  eta_axes:
+    primary: default_to_step225
+    secondary: none
+
+eval:
+  seed: 20260624
+  dry_run_grid_size: 11
+  final_grid_size: 21
+  fixed_event_step: 225
+  fixed_validation_step: 225
+  max_validation_examples: 256
+  max_retrieval_events: 512
+  theta_max_length: 512
+  theta_micro_batch_size: 4
+  eta_query_batch_size: 128
+  q_temperature: 1.0
+  posterior_temperature: 0.5
+  eta_rl_weight: 0.7
+  internal_topk: 20
+  rl_policy_weight: 1.0
+  rl_retriever_weight: 1.0
+  rl_advantage_mode: reward_centered
+  objectives:
+    - rag_eta_loss
+    - rl_fixed_batch_surrogate
+
+storage:
+  output_root: /ephemeral/quan/loss_landscape/bilevel_a2a_step0_100_225
+  directories:
+    directions: directions
+    eval_subsets: eval_subsets
+    surfaces: surfaces
+    figures: figures
+    logs: logs
+    actors: actors
+  policy:
+    large_artifacts_only_under_output_root: true
+    no_tmp_outputs: true
+    no_repo_outputs: true

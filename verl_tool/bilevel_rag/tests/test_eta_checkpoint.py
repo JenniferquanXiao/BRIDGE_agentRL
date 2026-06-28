@@ -112,3 +112,20 @@ def test_eta_update_schedule_rejects_invalid_shapes():
         assert "one more value" in str(exc)
     else:
         raise AssertionError("expected invalid eta update schedule shape to fail")
+
+
+def test_optional_eta_adapter_path_parsing(tmp_path):
+    adapter_dir = tmp_path / "adapter"
+    adapter_dir.mkdir()
+
+    assert updater.BilevelEtaManager._optional_path(None) is None
+    assert updater.BilevelEtaManager._optional_path("null") is None
+    assert updater.BilevelEtaManager._optional_path("None") is None
+    assert updater.BilevelEtaManager._optional_path(str(adapter_dir)) == str(adapter_dir)
+
+    try:
+        updater.BilevelEtaManager._optional_path(str(tmp_path / "missing"))
+    except FileNotFoundError as exc:
+        assert "initial_eta_adapter_path" in str(exc)
+    else:
+        raise AssertionError("expected missing initial eta adapter path to fail")

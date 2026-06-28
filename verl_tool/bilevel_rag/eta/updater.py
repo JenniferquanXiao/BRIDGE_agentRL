@@ -47,7 +47,8 @@ class BilevelEtaManager:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
         self.query_cfg = query_cfg
-        self.eta = E5QueryEncoder(query_cfg, trainable=True).to(device)
+        initial_eta_adapter_path = self._optional_path(bilevel_cfg.get("initial_eta_adapter_path"))
+        self.eta = E5QueryEncoder(query_cfg, adapter_path=initial_eta_adapter_path, trainable=True).to(device)
         self.doc_store = FaissDocVectorStore(bilevel_cfg.get("index_path", "./data/search_r1/retriever_index/e5_Flat.index"))
         self.eta_lr = float(bilevel_cfg.get("eta_lr", 1e-5))
         self.eta_weight_decay = float(bilevel_cfg.get("eta_weight_decay", 0.0))
@@ -124,6 +125,17 @@ class BilevelEtaManager:
         self.checkpoint_dir = Path(bilevel_cfg.get("checkpoint_dir", "/ephemeral/verl-tool/bilevel-rag/checkpoints"))
         self.reload_url = bilevel_cfg.get("reload_url")
 
+
+    @staticmethod
+    def _optional_path(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in {"none", "null"}:
+            return None
+        if not Path(text).exists():
+            raise FileNotFoundError(f"bilevel_rag.initial_eta_adapter_path does not exist: {text}")
+        return text
 
     @staticmethod
     def _parse_int_sequence(value: Any, *, name: str) -> list[int]:
