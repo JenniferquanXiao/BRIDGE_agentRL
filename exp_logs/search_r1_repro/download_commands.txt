@@ -1,0 +1,6 @@
+Download retriever index/corpus command:
+.venv/bin/python ./verl/examples/sglang_multiturn/search_r1_like/local_dense_retriever/download.py --save_path ./data/search_r1/retriever_index
+e5_Flat.index created at 2026-06-29T03:30:04+09:00
+wiki-18.jsonl ready at 2026-06-29T03:31:51+09:00
+Preprocess Search-R1 training data command:
+.venv/bin/python examples/data_preprocess/search_r1.py --local_dir ./data/search_r1/training_data --prefix_type search_r1

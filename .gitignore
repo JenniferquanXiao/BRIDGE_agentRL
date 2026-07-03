@@ -319,3 +319,10 @@ verl_step_records/
 /ray-logs
 /models
 /sft_models
+
+# Experiment byproducts: code snapshots, rolling monitor logs, smoke binaries
+/code_packages/
+exp_logs/monitoring/*.log
+exp_logs/monitoring/*.out
+exp_logs/monitoring/*.pid
+exp_logs/**/local_smoke/

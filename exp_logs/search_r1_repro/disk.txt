@@ -1,0 +1,3 @@
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sdb1        17T  4.2T   13T  26% /data1
+/dev/sdb1        17T  4.2T   13T  26% /data1

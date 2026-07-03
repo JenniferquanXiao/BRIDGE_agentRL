@@ -1,0 +1,9 @@
+Local .venv sanity:
+python=3.10.19 via uv
+torch=2.8.0+cu128, cuda available, 4 x RTX A6000 visible
+verl import ok: 0.7.0.dev
+verl_tool import ok
+vllm=0.11.0
+transformers initially resolved to 5.12.1, but training import failed because AutoModelForVision2Seq is absent in transformers 5.x.
+transformers fixed to 4.57.6 with: uv pip install --python .venv/bin/python 'transformers>=4.55.2,<5'
+Note: this differs from root requirements.txt older pins; official install path allowed vllm<=0.11.0 and resolved to vllm 0.11.0.

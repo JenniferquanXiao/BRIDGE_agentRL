@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VerlTool Baseline Reproduction Report</title>
+  <style>
+    :root {
+      --ink: #172026;
+      --muted: #5f6c72;
+      --line: #d7dde0;
+      --paper: #f7f5ef;
+      --panel: #ffffff;
+      --teal: #0f766e;
+      --blue: #2563eb;
+      --rose: #be123c;
+      --gold: #b45309;
+      --violet: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: #f0f3f4;
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, #13262a 0%, #1f3531 52%, #46351f 100%);
+      color: white;
+      padding: 44px 56px 38px;
+    }
+    header h1 { margin: 0; font-size: 40px; letter-spacing: 0; }
+    header p { max-width: 980px; color: #dbe7e5; font-size: 16px; margin: 14px 0 0; }
+    main { padding: 28px 56px 56px; }
+    section { max-width: 1180px; margin: 0 auto 28px; }
+    .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: -54px; }
+    .status-card, .panel, .chart, .bar-chart {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(23, 32, 38, 0.08);
+    }
+    .status-card { padding: 20px; min-height: 160px; }
+    .status-card h3 { margin: 6px 0 12px; font-size: 21px; }
+    .status-card p { margin: 0 0 12px; color: var(--muted); }
+    .status-card strong { font-size: 16px; }
+    .model-line { font-size: 13px; }
+    .eyebrow { text-transform: uppercase; color: var(--teal); font-weight: 800; font-size: 12px; letter-spacing: .08em; }
+    .panel { padding: 22px; }
+    h2 { font-size: 24px; margin: 0 0 12px; }
+    h3 { font-size: 18px; margin: 18px 0 10px; }
+    .note { color: var(--muted); margin: 0 0 14px; }
+    .curve-group { padding-top: 10px; }
+    .curve-group + .curve-group { margin-top: 26px; padding-top: 24px; border-top: 1px solid var(--line); }
+    .curve-group h3 { margin-top: 0; }
+    .chart, .bar-chart { padding: 16px 18px 18px; margin: 18px 0; }
+    figcaption { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; margin-bottom: 10px; }
+    figcaption span { color: var(--muted); font-size: 13px; }
+    svg { display: block; width: 100%; height: auto; }
+    .plot-bg { fill: #fbfcfc; stroke: #edf1f2; }
+    .grid { stroke: #e6ebed; stroke-width: 1; }
+    .axis { stroke: #809097; stroke-width: 1.1; }
+    .axis-label { fill: #68767c; font-size: 11px; }
+    .chart-line { stroke-width: 2.6; stroke-linejoin: round; stroke-linecap: round; }
+    .target-line { stroke-width: 1.8; stroke-dasharray: 7 6; }
+    .target-label { font-size: 11px; font-weight: 700; }
+    .legend, .bar-legend { display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); font-size: 13px; }
+    .legend span, .bar-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend i, .bar-legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+    .legend .dash { height: 3px; border-radius: 2px; }
+    .bar-row { display: grid; grid-template-columns: 150px minmax(220px, 1fr) 190px; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid #eef2f3; }
+    .bar-name { font-weight: 700; }
+    .bar-track { position: relative; height: 24px; background: #eef2f3; border-radius: 5px; overflow: hidden; }
+    .bar { position: absolute; top: 0; left: 0; height: 100%; }
+    .bar.current { background: rgba(15, 118, 110, 0.78); height: 12px; top: 6px; }
+    .bar.target { background: rgba(180, 83, 9, 0.38); }
+    .current-swatch { background: rgba(15, 118, 110, 0.78); }
+    .target-swatch { background: rgba(180, 83, 9, 0.38); }
+    .bar-value { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+    .good { color: #047857; }
+    .warn { color: #b91c1c; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: white; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #edf1f2; text-align: left; vertical-align: top; }
+    th { background: #f7f9f9; font-size: 12px; text-transform: uppercase; color: #55646a; letter-spacing: .04em; }
+    code { background: #eef2f3; border-radius: 4px; padding: 2px 5px; }
+    a { color: #0f5fb8; text-decoration: none; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    footer { max-width: 1180px; margin: 28px auto 0; color: var(--muted); font-size: 13px; }
+    @media (max-width: 900px) {
+      header, main { padding-left: 20px; padding-right: 20px; }
+      .status-grid, .two-col { grid-template-columns: 1fr; }
+      .bar-row { grid-template-columns: 1fr; }
+      .bar-value { text-align: left; }
+    }
+    </style>
+</head>
+<body>
+  <header>
+    <h1>VerlTool Baseline Reproduction Report</h1>
+    <p>Search-R1 / VT-Search, VT-DeepSearch, and VT-SQL reproduction status aligned to the VerlTool paper. Generated 2026-07-01 19:40:20 JST; remote snapshot 2026-07-01 19:40:06 JST.</p>
+  </header>
+  <main>
+    <section class="status-grid">
+      <article class="status-card">
+        <div class="eyebrow">stopped (exit 137); resume queued (qw)</div>
+        <h3>Search-R1 / VT-Search</h3>
+        <p class="model-line">Model: <code>Qwen/Qwen2.5-7B</code></p>
+        <p>step 68 / 1005; resume job 8045291 is queued (qw); no startup log or new metric row yet</p>
+        <strong>val step 60 avg 44.32% vs paper 45.93%</strong>
+      </article>
+    
+      <article class="status-card">
+        <div class="eyebrow">completed</div>
+        <h3>VT-DeepSearch</h3>
+        <p class="model-line">Model: <code>Qwen/Qwen3-8B</code></p>
+        <p>last metric step 80 / planned 100</p>
+        <strong>GAIA/HLE val 6.12%; reward best 42.12% @ 67</strong>
+      </article>
+    
+      <article class="status-card">
+        <div class="eyebrow">completed</div>
+        <h3>VT-SQL</h3>
+        <p class="model-line">Model: <code>Qwen/Qwen2.5-Coder-7B-Instruct</code></p>
+        <p>step 60 final</p>
+        <strong>avg 77.48% vs paper 78.72%</strong>
+      </article>
+    </section>
+
+    <section class="panel">
+      <h2>Executive Readout</h2>
+      <p class="note">论文目标来自本地论文 PDF 的 Table 5 / 6 / 7。Search-R1 原 job 已被 TSUBAME walltime 停止，日志到 step 68、可靠 checkpoint 到 step 60；已提交 resume job 8045291，当前状态为 queued (qw)。DeepSearch 已 exit 0 但实际最后 metric 是 step 80，该停止点来自 10 个 epoch 的 dataloader 批次用尽，而不是训练曲线已经收敛或达到 100-step 上限。SQL 已完成并接近论文结果。</p>
+      <div class='table-wrap'><table><thead><tr><th>Task</th><th>Model</th><th>Current</th><th>Paper Target</th><th>Gap / Note</th></tr></thead><tbody><tr><td>Search-R1 / VT-Search</td><td><code>Qwen/Qwen2.5-7B</code></td><td>val avg 44.32% at step 60; train step 68; checkpoint step 60; resume queued (qw)</td><td>VT-Search GRPO avg 45.93%</td><td><span class='warn'>-1.61 pp</span>; resume job 8045291 is queued (qw); no startup log or new metric row yet</td></tr><tr><td>VT-DeepSearch</td><td><code>Qwen/Qwen3-8B</code></td><td>GAIA/HLE avg 6.12% at step 80; train reward 35.83%, best 42.12% @ 67</td><td>Snippets-only avg 19.90%; +QwQ-32B is an eval setting</td><td><span class='warn'>-13.78 pp</span>; training validation uses snippet/cache path; QwQ-32B is paper eval summarizer, not the trained policy; reward curve has not shown a stable plateau</td></tr><tr><td>VT-SQL</td><td><code>Qwen/Qwen2.5-Coder-7B-Instruct</code></td><td>Spider-family avg 77.48% final step 60</td><td>VT-SQL GRPO avg 78.72%</td><td><span class='warn'>-1.24 pp</span>; close to paper</td></tr></tbody></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Key Curves</h2>
+      <div class="curve-group">
+        <h3>Search-R1 / VT-Search</h3>
+        <p class="note">Policy model <code>Qwen/Qwen2.5-7B</code>. Paper reference lines are Qwen2.5-7B rows from Table 5.</p>
+        
+    <figure class="chart">
+      <figcaption><strong>Search-R1 Validation Average vs Paper</strong><span>Exact-match / reward score (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="Search-R1 Validation Average vs Paper">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>0.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>17.5</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>35.0</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>52.5</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>70.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>0</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>15</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>30</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>45</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>60</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,220.6 322.7,152.1 597.3,139.1 872.0,133.9' fill='none' stroke='#0f766e'/><circle cx='48.0' cy='220.6' r='3.6' fill='#0f766e'><title>current validation avg: step 0, 18.35</title></circle><circle cx='322.7' cy='152.1' r='3.6' fill='#0f766e'><title>current validation avg: step 20, 38.86</title></circle><circle cx='597.3' cy='139.1' r='3.6' fill='#0f766e'><title>current validation avg: step 40, 42.76</title></circle><circle cx='872.0' cy='133.9' r='3.6' fill='#0f766e'><title>current validation avg: step 60, 44.32</title></circle><line class='target-line' x1='48' x2='872' y1='128.5' y2='128.5' stroke='#b45309'/><line class='target-line' x1='48' x2='872' y1='165.0' y2='165.0' stroke='#7c3aed'/><text class='target-label' x='868' y='122.5' text-anchor='end' fill='#b45309'>VT-Search GRPO avg (Qwen2.5-7B) 45.9</text><text class='target-label' x='868' y='159.0' text-anchor='end' fill='#7c3aed'>Search-R1 GRPO avg (Qwen2.5-7B) 35.0</text>
+      </svg>
+      <div class="legend"><span><i style='background:#0f766e'></i>current validation avg</span><span><i class='dash' style='background:#b45309'></i>VT-Search GRPO avg (Qwen2.5-7B)</span><span><i class='dash' style='background:#7c3aed'></i>Search-R1 GRPO avg (Qwen2.5-7B)</span></div>
+    </figure>
+    
+        
+    <figure class="chart">
+      <figcaption><strong>Search-R1 Training Reward</strong><span>critic/score/mean (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="Search-R1 Training Reward">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>0.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>16.2</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>32.5</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>48.8</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>65.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>1</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>18</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>34</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>51</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>68</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,240.6 60.3,241.8 72.6,241.6 84.9,236.7 97.2,231.7 109.5,217.4 121.8,200.0 134.1,186.9 146.4,175.2 158.7,156.2 171.0,158.6 183.3,159.0 195.6,144.5 207.9,150.3 220.2,146.7 232.5,145.5 244.8,138.8 257.1,137.5 269.4,134.3 281.7,135.8 294.0,120.9 306.3,130.0 318.6,120.4 330.9,131.5 343.2,127.5 355.5,110.4 367.8,118.4 380.1,114.8 392.4,106.9 404.7,113.5 417.0,100.9 429.3,111.5 441.6,107.8 453.9,107.6 466.1,96.1 478.4,98.6 490.7,102.7 503.0,103.0 515.3,96.9 527.6,103.5 539.9,93.2 552.2,108.4 564.5,104.7 576.8,97.1 589.1,91.5 601.4,98.0 613.7,99.9 626.0,105.2 638.3,103.2 650.6,95.1 662.9,99.4 675.2,98.5 687.5,101.6 699.8,91.8 712.1,92.9 724.4,90.5 736.7,97.4 749.0,106.8 761.3,92.6 773.6,98.4 785.9,111.2 798.2,97.8 810.5,101.4 822.8,84.9 835.1,87.6 847.4,88.5 859.7,83.4 872.0,87.6' fill='none' stroke='#0f766e'/><circle cx='48.0' cy='240.6' r='3.6' fill='#0f766e'><title>Search-R1: step 1, 11.49</title></circle><circle cx='60.3' cy='241.8' r='3.6' fill='#0f766e'><title>Search-R1: step 2, 11.17</title></circle><circle cx='72.6' cy='241.6' r='3.6' fill='#0f766e'><title>Search-R1: step 3, 11.23</title></circle><circle cx='84.9' cy='236.7' r='3.6' fill='#0f766e'><title>Search-R1: step 4, 12.59</title></circle><circle cx='97.2' cy='231.7' r='3.6' fill='#0f766e'><title>Search-R1: step 5, 13.98</title></circle><circle cx='109.5' cy='217.4' r='3.6' fill='#0f766e'><title>Search-R1: step 6, 17.93</title></circle><circle cx='121.8' cy='200.0' r='3.6' fill='#0f766e'><title>Search-R1: step 7, 22.78</title></circle><circle cx='134.1' cy='186.9' r='3.6' fill='#0f766e'><title>Search-R1: step 8, 26.40</title></circle><circle cx='146.4' cy='175.2' r='3.6' fill='#0f766e'><title>Search-R1: step 9, 29.68</title></circle><circle cx='158.7' cy='156.2' r='3.6' fill='#0f766e'><title>Search-R1: step 10, 34.94</title></circle><circle cx='171.0' cy='158.6' r='3.6' fill='#0f766e'><title>Search-R1: step 11, 34.29</title></circle><circle cx='183.3' cy='159.0' r='3.6' fill='#0f766e'><title>Search-R1: step 12, 34.16</title></circle><circle cx='195.6' cy='144.5' r='3.6' fill='#0f766e'><title>Search-R1: step 13, 38.20</title></circle><circle cx='207.9' cy='150.3' r='3.6' fill='#0f766e'><title>Search-R1: step 14, 36.60</title></circle><circle cx='220.2' cy='146.7' r='3.6' fill='#0f766e'><title>Search-R1: step 15, 37.59</title></circle><circle cx='232.5' cy='145.5' r='3.6' fill='#0f766e'><title>Search-R1: step 16, 37.92</title></circle><circle cx='244.8' cy='138.8' r='3.6' fill='#0f766e'><title>Search-R1: step 17, 39.78</title></circle><circle cx='257.1' cy='137.5' r='3.6' fill='#0f766e'><title>Search-R1: step 18, 40.15</title></circle><circle cx='269.4' cy='134.3' r='3.6' fill='#0f766e'><title>Search-R1: step 19, 41.02</title></circle><circle cx='281.7' cy='135.8' r='3.6' fill='#0f766e'><title>Search-R1: step 20, 40.60</title></circle><circle cx='294.0' cy='120.9' r='3.6' fill='#0f766e'><title>Search-R1: step 21, 44.76</title></circle><circle cx='306.3' cy='130.0' r='3.6' fill='#0f766e'><title>Search-R1: step 22, 42.22</title></circle><circle cx='318.6' cy='120.4' r='3.6' fill='#0f766e'><title>Search-R1: step 23, 44.90</title></circle><circle cx='330.9' cy='131.5' r='3.6' fill='#0f766e'><title>Search-R1: step 24, 41.80</title></circle><circle cx='343.2' cy='127.5' r='3.6' fill='#0f766e'><title>Search-R1: step 25, 42.92</title></circle><circle cx='355.5' cy='110.4' r='3.6' fill='#0f766e'><title>Search-R1: step 26, 47.67</title></circle><circle cx='367.8' cy='118.4' r='3.6' fill='#0f766e'><title>Search-R1: step 27, 45.43</title></circle><circle cx='380.1' cy='114.8' r='3.6' fill='#0f766e'><title>Search-R1: step 28, 46.45</title></circle><circle cx='392.4' cy='106.9' r='3.6' fill='#0f766e'><title>Search-R1: step 29, 48.65</title></circle><circle cx='404.7' cy='113.5' r='3.6' fill='#0f766e'><title>Search-R1: step 30, 46.81</title></circle><circle cx='417.0' cy='100.9' r='3.6' fill='#0f766e'><title>Search-R1: step 31, 50.29</title></circle><circle cx='429.3' cy='111.5' r='3.6' fill='#0f766e'><title>Search-R1: step 32, 47.35</title></circle><circle cx='441.6' cy='107.8' r='3.6' fill='#0f766e'><title>Search-R1: step 33, 48.39</title></circle><circle cx='453.9' cy='107.6' r='3.6' fill='#0f766e'><title>Search-R1: step 34, 48.45</title></circle><circle cx='466.1' cy='96.1' r='3.6' fill='#0f766e'><title>Search-R1: step 35, 51.65</title></circle><circle cx='478.4' cy='98.6' r='3.6' fill='#0f766e'><title>Search-R1: step 36, 50.94</title></circle><circle cx='490.7' cy='102.7' r='3.6' fill='#0f766e'><title>Search-R1: step 37, 49.79</title></circle><circle cx='503.0' cy='103.0' r='3.6' fill='#0f766e'><title>Search-R1: step 38, 49.72</title></circle><circle cx='515.3' cy='96.9' r='3.6' fill='#0f766e'><title>Search-R1: step 39, 51.40</title></circle><circle cx='527.6' cy='103.5' r='3.6' fill='#0f766e'><title>Search-R1: step 40, 49.58</title></circle><circle cx='539.9' cy='93.2' r='3.6' fill='#0f766e'><title>Search-R1: step 41, 52.45</title></circle><circle cx='552.2' cy='108.4' r='3.6' fill='#0f766e'><title>Search-R1: step 42, 48.23</title></circle><circle cx='564.5' cy='104.7' r='3.6' fill='#0f766e'><title>Search-R1: step 43, 49.24</title></circle><circle cx='576.8' cy='97.1' r='3.6' fill='#0f766e'><title>Search-R1: step 44, 51.35</title></circle><circle cx='589.1' cy='91.5' r='3.6' fill='#0f766e'><title>Search-R1: step 45, 52.92</title></circle><circle cx='601.4' cy='98.0' r='3.6' fill='#0f766e'><title>Search-R1: step 46, 51.11</title></circle><circle cx='613.7' cy='99.9' r='3.6' fill='#0f766e'><title>Search-R1: step 47, 50.59</title></circle><circle cx='626.0' cy='105.2' r='3.6' fill='#0f766e'><title>Search-R1: step 48, 49.12</title></circle><circle cx='638.3' cy='103.2' r='3.6' fill='#0f766e'><title>Search-R1: step 49, 49.67</title></circle><circle cx='650.6' cy='95.1' r='3.6' fill='#0f766e'><title>Search-R1: step 50, 51.93</title></circle><circle cx='662.9' cy='99.4' r='3.6' fill='#0f766e'><title>Search-R1: step 51, 50.73</title></circle><circle cx='675.2' cy='98.5' r='3.6' fill='#0f766e'><title>Search-R1: step 52, 50.96</title></circle><circle cx='687.5' cy='101.6' r='3.6' fill='#0f766e'><title>Search-R1: step 53, 50.10</title></circle><circle cx='699.8' cy='91.8' r='3.6' fill='#0f766e'><title>Search-R1: step 54, 52.83</title></circle><circle cx='712.1' cy='92.9' r='3.6' fill='#0f766e'><title>Search-R1: step 55, 52.53</title></circle><circle cx='724.4' cy='90.5' r='3.6' fill='#0f766e'><title>Search-R1: step 56, 53.19</title></circle><circle cx='736.7' cy='97.4' r='3.6' fill='#0f766e'><title>Search-R1: step 57, 51.27</title></circle><circle cx='749.0' cy='106.8' r='3.6' fill='#0f766e'><title>Search-R1: step 58, 48.67</title></circle><circle cx='761.3' cy='92.6' r='3.6' fill='#0f766e'><title>Search-R1: step 59, 52.62</title></circle><circle cx='773.6' cy='98.4' r='3.6' fill='#0f766e'><title>Search-R1: step 60, 51.00</title></circle><circle cx='785.9' cy='111.2' r='3.6' fill='#0f766e'><title>Search-R1: step 61, 47.44</title></circle><circle cx='798.2' cy='97.8' r='3.6' fill='#0f766e'><title>Search-R1: step 62, 51.17</title></circle><circle cx='810.5' cy='101.4' r='3.6' fill='#0f766e'><title>Search-R1: step 63, 50.16</title></circle><circle cx='822.8' cy='84.9' r='3.6' fill='#0f766e'><title>Search-R1: step 64, 54.76</title></circle><circle cx='835.1' cy='87.6' r='3.6' fill='#0f766e'><title>Search-R1: step 65, 54.00</title></circle><circle cx='847.4' cy='88.5' r='3.6' fill='#0f766e'><title>Search-R1: step 66, 53.75</title></circle><circle cx='859.7' cy='83.4' r='3.6' fill='#0f766e'><title>Search-R1: step 67, 55.18</title></circle><circle cx='872.0' cy='87.6' r='3.6' fill='#0f766e'><title>Search-R1: step 68, 54.00</title></circle>
+      </svg>
+      <div class="legend"><span><i style='background:#0f766e'></i>Search-R1</span></div>
+    </figure>
+    
+      </div>
+      <div class="curve-group">
+        <h3>VT-DeepSearch</h3>
+        <p class="note">Policy model <code>Qwen/Qwen3-8B</code>. Snippets references use Qwen3-8B; <code>+QwQ-32B</code> is an evaluation-time summarizer setting.</p>
+        
+    <figure class="chart">
+      <figcaption><strong>DeepSearch Training Reward</strong><span>critic/score/mean (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="DeepSearch Training Reward">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>0.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>12.0</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>24.0</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>36.0</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>48.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>1</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>21</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>40</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>60</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>80</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,190.5 58.4,182.2 68.9,202.5 79.3,192.5 89.7,193.5 100.2,201.0 110.6,205.4 121.0,205.0 131.4,203.5 141.9,189.7 152.3,194.6 162.7,191.1 173.2,175.9 183.6,168.4 194.0,187.4 204.5,181.6 214.9,149.8 225.3,157.6 235.7,176.8 246.2,175.7 256.6,177.9 267.0,172.3 277.5,147.4 287.9,153.2 298.3,148.7 308.8,147.7 319.2,160.7 329.6,151.2 340.1,131.6 350.5,129.1 360.9,160.0 371.3,134.0 381.8,142.7 392.2,130.1 402.6,145.0 413.1,111.8 423.5,142.0 433.9,117.5 444.4,135.4 454.8,131.5 465.2,111.9 475.6,127.9 486.1,143.5 496.5,113.1 506.9,112.4 517.4,121.9 527.8,102.9 538.2,139.2 548.7,123.3 559.1,79.3 569.5,126.4 579.9,113.4 590.4,122.1 600.8,115.9 611.2,97.6 621.7,119.7 632.1,114.1 642.5,100.0 653.0,89.1 663.4,109.1 673.8,112.7 684.3,104.9 694.7,123.0 705.1,102.4 715.5,93.4 726.0,121.2 736.4,76.7 746.8,87.7 757.3,112.0 767.7,89.1 778.1,113.6 788.6,112.0 799.0,103.1 809.4,78.6 819.8,107.8 830.3,97.2 840.7,116.7 851.1,78.4 861.6,96.1 872.0,107.4' fill='none' stroke='#2563eb'/><circle cx='48.0' cy='190.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 1, 18.77</title></circle><circle cx='58.4' cy='182.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 2, 20.46</title></circle><circle cx='68.9' cy='202.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 3, 16.30</title></circle><circle cx='79.3' cy='192.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 4, 18.35</title></circle><circle cx='89.7' cy='193.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 5, 18.15</title></circle><circle cx='100.2' cy='201.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 6, 16.62</title></circle><circle cx='110.6' cy='205.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 7, 15.71</title></circle><circle cx='121.0' cy='205.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 8, 15.79</title></circle><circle cx='131.4' cy='203.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 9, 16.10</title></circle><circle cx='141.9' cy='189.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 10, 18.94</title></circle><circle cx='152.3' cy='194.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 11, 17.92</title></circle><circle cx='162.7' cy='191.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 12, 18.65</title></circle><circle cx='173.2' cy='175.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 13, 21.76</title></circle><circle cx='183.6' cy='168.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 14, 23.31</title></circle><circle cx='194.0' cy='187.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 15, 19.41</title></circle><circle cx='204.5' cy='181.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 16, 20.60</title></circle><circle cx='214.9' cy='149.8' r='3.6' fill='#2563eb'><title>DeepSearch: step 17, 27.11</title></circle><circle cx='225.3' cy='157.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 18, 25.53</title></circle><circle cx='235.7' cy='176.8' r='3.6' fill='#2563eb'><title>DeepSearch: step 19, 21.58</title></circle><circle cx='246.2' cy='175.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 20, 21.80</title></circle><circle cx='256.6' cy='177.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 21, 21.36</title></circle><circle cx='267.0' cy='172.3' r='3.6' fill='#2563eb'><title>DeepSearch: step 22, 22.50</title></circle><circle cx='277.5' cy='147.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 23, 27.61</title></circle><circle cx='287.9' cy='153.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 24, 26.42</title></circle><circle cx='298.3' cy='148.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 25, 27.33</title></circle><circle cx='308.8' cy='147.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 26, 27.55</title></circle><circle cx='319.2' cy='160.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 27, 24.89</title></circle><circle cx='329.6' cy='151.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 28, 26.84</title></circle><circle cx='340.1' cy='131.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 29, 30.85</title></circle><circle cx='350.5' cy='129.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 30, 31.36</title></circle><circle cx='360.9' cy='160.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 31, 25.03</title></circle><circle cx='371.3' cy='134.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 32, 30.37</title></circle><circle cx='381.8' cy='142.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 33, 28.57</title></circle><circle cx='392.2' cy='130.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 34, 31.16</title></circle><circle cx='402.6' cy='145.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 35, 28.10</title></circle><circle cx='413.1' cy='111.8' r='3.6' fill='#2563eb'><title>DeepSearch: step 36, 34.92</title></circle><circle cx='423.5' cy='142.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 37, 28.72</title></circle><circle cx='433.9' cy='117.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 38, 33.74</title></circle><circle cx='444.4' cy='135.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 39, 30.08</title></circle><circle cx='454.8' cy='131.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 40, 30.88</title></circle><circle cx='465.2' cy='111.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 41, 34.88</title></circle><circle cx='475.6' cy='127.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 42, 31.60</title></circle><circle cx='486.1' cy='143.5' r='3.6' fill='#2563eb'><title>DeepSearch: step 43, 28.40</title></circle><circle cx='496.5' cy='113.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 44, 34.65</title></circle><circle cx='506.9' cy='112.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 45, 34.79</title></circle><circle cx='517.4' cy='121.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 46, 32.83</title></circle><circle cx='527.8' cy='102.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 47, 36.73</title></circle><circle cx='538.2' cy='139.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 48, 29.28</title></circle><circle cx='548.7' cy='123.3' r='3.6' fill='#2563eb'><title>DeepSearch: step 49, 32.56</title></circle><circle cx='559.1' cy='79.3' r='3.6' fill='#2563eb'><title>DeepSearch: step 50, 41.58</title></circle><circle cx='569.5' cy='126.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 51, 31.92</title></circle><circle cx='579.9' cy='113.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 52, 34.58</title></circle><circle cx='590.4' cy='122.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 53, 32.80</title></circle><circle cx='600.8' cy='115.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 54, 34.07</title></circle><circle cx='611.2' cy='97.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 55, 37.83</title></circle><circle cx='621.7' cy='119.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 56, 33.29</title></circle><circle cx='632.1' cy='114.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 57, 34.44</title></circle><circle cx='642.5' cy='100.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 58, 37.32</title></circle><circle cx='653.0' cy='89.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 59, 39.58</title></circle><circle cx='663.4' cy='109.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 60, 35.47</title></circle><circle cx='673.8' cy='112.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 61, 34.73</title></circle><circle cx='684.3' cy='104.9' r='3.6' fill='#2563eb'><title>DeepSearch: step 62, 36.32</title></circle><circle cx='694.7' cy='123.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 63, 32.61</title></circle><circle cx='705.1' cy='102.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 64, 36.85</title></circle><circle cx='715.5' cy='93.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 65, 38.70</title></circle><circle cx='726.0' cy='121.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 66, 32.98</title></circle><circle cx='736.4' cy='76.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 67, 42.12</title></circle><circle cx='746.8' cy='87.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 68, 39.85</title></circle><circle cx='757.3' cy='112.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 69, 34.88</title></circle><circle cx='767.7' cy='89.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 70, 39.58</title></circle><circle cx='778.1' cy='113.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 71, 34.55</title></circle><circle cx='788.6' cy='112.0' r='3.6' fill='#2563eb'><title>DeepSearch: step 72, 34.87</title></circle><circle cx='799.0' cy='103.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 73, 36.69</title></circle><circle cx='809.4' cy='78.6' r='3.6' fill='#2563eb'><title>DeepSearch: step 74, 41.72</title></circle><circle cx='819.8' cy='107.8' r='3.6' fill='#2563eb'><title>DeepSearch: step 75, 35.73</title></circle><circle cx='830.3' cy='97.2' r='3.6' fill='#2563eb'><title>DeepSearch: step 76, 37.91</title></circle><circle cx='840.7' cy='116.7' r='3.6' fill='#2563eb'><title>DeepSearch: step 77, 33.91</title></circle><circle cx='851.1' cy='78.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 78, 41.77</title></circle><circle cx='861.6' cy='96.1' r='3.6' fill='#2563eb'><title>DeepSearch: step 79, 38.13</title></circle><circle cx='872.0' cy='107.4' r='3.6' fill='#2563eb'><title>DeepSearch: step 80, 35.83</title></circle>
+      </svg>
+      <div class="legend"><span><i style='background:#2563eb'></i>DeepSearch</span></div>
+    </figure>
+    
+        
+    <figure class="chart">
+      <figcaption><strong>DeepSearch Training-Time Validation vs Paper Eval</strong><span>Accuracy (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="DeepSearch Training-Time Validation vs Paper Eval">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>0.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>9.5</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>19.0</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>28.5</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>38.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>0</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>20</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>40</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>60</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>80</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,246.1 151.0,264.1 254.0,258.1 357.0,228.2 460.0,210.3 563.0,204.3 666.0,222.2 769.0,222.2 872.0,222.2' fill='none' stroke='#2563eb'/><circle cx='48.0' cy='246.1' r='3.6' fill='#2563eb'><title>GAIA current val: step 0, 5.83</title></circle><circle cx='151.0' cy='264.1' r='3.6' fill='#2563eb'><title>GAIA current val: step 10, 2.91</title></circle><circle cx='254.0' cy='258.1' r='3.6' fill='#2563eb'><title>GAIA current val: step 20, 3.88</title></circle><circle cx='357.0' cy='228.2' r='3.6' fill='#2563eb'><title>GAIA current val: step 30, 8.74</title></circle><circle cx='460.0' cy='210.3' r='3.6' fill='#2563eb'><title>GAIA current val: step 40, 11.65</title></circle><circle cx='563.0' cy='204.3' r='3.6' fill='#2563eb'><title>GAIA current val: step 50, 12.62</title></circle><circle cx='666.0' cy='222.2' r='3.6' fill='#2563eb'><title>GAIA current val: step 60, 9.71</title></circle><circle cx='769.0' cy='222.2' r='3.6' fill='#2563eb'><title>GAIA current val: step 70, 9.71</title></circle><circle cx='872.0' cy='222.2' r='3.6' fill='#2563eb'><title>GAIA current val: step 80, 9.71</title></circle><polyline class='chart-line' points='48.0,270.0 151.0,271.1 254.0,275.8 357.0,272.3 460.0,269.1 563.0,268.8 666.0,266.1 769.0,266.7 872.0,266.4' fill='none' stroke='#0891b2'/><circle cx='48.0' cy='270.0' r='3.6' fill='#0891b2'><title>HLE current val: step 0, 1.96</title></circle><circle cx='151.0' cy='271.1' r='3.6' fill='#0891b2'><title>HLE current val: step 10, 1.77</title></circle><circle cx='254.0' cy='275.8' r='3.6' fill='#0891b2'><title>HLE current val: step 20, 1.00</title></circle><circle cx='357.0' cy='272.3' r='3.6' fill='#0891b2'><title>HLE current val: step 30, 1.57</title></circle><circle cx='460.0' cy='269.1' r='3.6' fill='#0891b2'><title>HLE current val: step 40, 2.10</title></circle><circle cx='563.0' cy='268.8' r='3.6' fill='#0891b2'><title>HLE current val: step 50, 2.15</title></circle><circle cx='666.0' cy='266.1' r='3.6' fill='#0891b2'><title>HLE current val: step 60, 2.58</title></circle><circle cx='769.0' cy='266.7' r='3.6' fill='#0891b2'><title>HLE current val: step 70, 2.48</title></circle><circle cx='872.0' cy='266.4' r='3.6' fill='#0891b2'><title>HLE current val: step 80, 2.53</title></circle><line class='target-line' x1='48' x2='872' y1='84.9' y2='84.9' stroke='#b45309'/><line class='target-line' x1='48' x2='872' y1='234.0' y2='234.0' stroke='#a16207'/><line class='target-line' x1='48' x2='872' y1='72.6' y2='72.6' stroke='#7c3aed'/><line class='target-line' x1='48' x2='872' y1='230.3' y2='230.3' stroke='#6d28d9'/><text class='target-label' x='868' y='66.6' text-anchor='end' fill='#7c3aed'>GAIA +QwQ (Qwen3-8B + QwQ-32B eval) 34.0</text><text class='target-label' x='868' y='80.6' text-anchor='end' fill='#b45309'>GAIA Snippets (Qwen3-8B) 32.0</text><text class='target-label' x='868' y='224.3' text-anchor='end' fill='#6d28d9'>HLE +QwQ (Qwen3-8B + QwQ-32B eval) 8.4</text><text class='target-label' x='868' y='238.3' text-anchor='end' fill='#a16207'>HLE Snippets (Qwen3-8B) 7.8</text>
+      </svg>
+      <div class="legend"><span><i style='background:#2563eb'></i>GAIA current val</span><span><i style='background:#0891b2'></i>HLE current val</span><span><i class='dash' style='background:#b45309'></i>GAIA Snippets (Qwen3-8B)</span><span><i class='dash' style='background:#a16207'></i>HLE Snippets (Qwen3-8B)</span><span><i class='dash' style='background:#7c3aed'></i>GAIA +QwQ (Qwen3-8B + QwQ-32B eval)</span><span><i class='dash' style='background:#6d28d9'></i>HLE +QwQ (Qwen3-8B + QwQ-32B eval)</span></div>
+    </figure>
+    
+      </div>
+      <div class="curve-group">
+        <h3>VT-SQL</h3>
+        <p class="note">Policy model <code>Qwen/Qwen2.5-Coder-7B-Instruct</code>. Paper reference line is the Qwen2.5-Coder-7B-Instruct row from Table 6.</p>
+        
+    <figure class="chart">
+      <figcaption><strong>SQL Validation Average vs Paper</strong><span>Execution accuracy / pass rate (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="SQL Validation Average vs Paper">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>55.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>62.8</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>70.5</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>78.2</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>86.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>0</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>15</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>30</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>45</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>60</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,168.2 185.3,150.2 322.7,144.6 460.0,118.3 597.3,115.7 734.7,112.6 872.0,112.3' fill='none' stroke='#be123c'/><circle cx='48.0' cy='168.2' r='3.6' fill='#be123c'><title>Spider-family avg: step 0, 70.07</title></circle><circle cx='185.3' cy='150.2' r='3.6' fill='#be123c'><title>Spider-family avg: step 10, 72.46</title></circle><circle cx='322.7' cy='144.6' r='3.6' fill='#be123c'><title>Spider-family avg: step 20, 73.21</title></circle><circle cx='460.0' cy='118.3' r='3.6' fill='#be123c'><title>Spider-family avg: step 30, 76.68</title></circle><circle cx='597.3' cy='115.7' r='3.6' fill='#be123c'><title>Spider-family avg: step 40, 77.03</title></circle><circle cx='734.7' cy='112.6' r='3.6' fill='#be123c'><title>Spider-family avg: step 50, 77.45</title></circle><circle cx='872.0' cy='112.3' r='3.6' fill='#be123c'><title>Spider-family avg: step 60, 77.48</title></circle><line class='target-line' x1='48' x2='872' y1='103.0' y2='103.0' stroke='#b45309'/><text class='target-label' x='868' y='97.0' text-anchor='end' fill='#b45309'>VT-SQL avg (Qwen2.5-Coder-7B-Instruct) 78.7</text>
+      </svg>
+      <div class="legend"><span><i style='background:#be123c'></i>Spider-family avg</span><span><i class='dash' style='background:#b45309'></i>VT-SQL avg (Qwen2.5-Coder-7B-Instruct)</span></div>
+    </figure>
+    
+        
+    <figure class="chart">
+      <figcaption><strong>SQL Training Reward</strong><span>critic/score/mean (%)</span></figcaption>
+      <svg viewBox="0 0 920 330" role="img" aria-label="SQL Training Reward">
+        <rect class="plot-bg" x="48" y="24.0" width="824" height="258.0"/>
+        <line class='grid' x1='48' x2='872' y1='282.0' y2='282.0'/><text class='axis-label' x='38' y='286.0' text-anchor='end'>55.0</text><line class='grid' x1='48' x2='872' y1='223.5' y2='223.5'/><text class='axis-label' x='38' y='227.5' text-anchor='end'>62.8</text><line class='grid' x1='48' x2='872' y1='165.0' y2='165.0'/><text class='axis-label' x='38' y='169.0' text-anchor='end'>70.5</text><line class='grid' x1='48' x2='872' y1='106.5' y2='106.5'/><text class='axis-label' x='38' y='110.5' text-anchor='end'>78.2</text><line class='grid' x1='48' x2='872' y1='48.0' y2='48.0'/><text class='axis-label' x='38' y='52.0' text-anchor='end'>86.0</text><text class='axis-label' x='48.0' y='306' text-anchor='middle'>1</text><text class='axis-label' x='254.0' y='306' text-anchor='middle'>16</text><text class='axis-label' x='460.0' y='306' text-anchor='middle'>30</text><text class='axis-label' x='666.0' y='306' text-anchor='middle'>45</text><text class='axis-label' x='872.0' y='306' text-anchor='middle'>60</text>
+        <line class="axis" x1="48" x2="872" y1="282" y2="282"/>
+        <line class="axis" x1="48" x2="48" y1="24.0" y2="282"/>
+        <polyline class='chart-line' points='48.0,956.6 62.0,912.4 75.9,947.8 89.9,931.9 103.9,966.1 117.8,910.6 131.8,915.9 145.8,763.8 159.7,745.5 173.7,658.8 187.7,463.6 201.6,449.5 215.6,415.9 229.6,420.0 243.5,308.5 257.5,287.3 271.5,264.3 285.4,277.9 299.4,245.4 313.4,282.6 327.3,216.5 341.3,284.4 355.3,233.1 369.2,256.1 383.2,246.0 397.2,201.2 411.1,228.9 425.1,232.5 439.1,179.4 453.0,214.8 467.0,189.4 480.9,181.7 494.9,169.4 508.9,175.9 522.8,147.5 536.8,212.4 550.8,157.0 564.7,165.8 578.7,146.4 592.7,161.1 606.6,139.9 620.6,161.7 634.6,168.2 648.5,138.1 662.5,134.0 676.5,169.4 690.4,157.6 704.4,146.4 718.4,140.5 732.3,154.0 746.3,149.3 760.3,128.1 774.2,165.8 788.2,138.7 802.2,129.9 816.1,128.1 830.1,132.8 844.1,154.0 858.0,149.9 872.0,106.3' fill='none' stroke='#be123c'/><circle cx='48.0' cy='956.6' r='3.6' fill='#be123c'><title>SQL: step 1, -34.38</title></circle><circle cx='62.0' cy='912.4' r='3.6' fill='#be123c'><title>SQL: step 2, -28.52</title></circle><circle cx='75.9' cy='947.8' r='3.6' fill='#be123c'><title>SQL: step 3, -33.20</title></circle><circle cx='89.9' cy='931.9' r='3.6' fill='#be123c'><title>SQL: step 4, -31.09</title></circle><circle cx='103.9' cy='966.1' r='3.6' fill='#be123c'><title>SQL: step 5, -35.62</title></circle><circle cx='117.8' cy='910.6' r='3.6' fill='#be123c'><title>SQL: step 6, -28.28</title></circle><circle cx='131.8' cy='915.9' r='3.6' fill='#be123c'><title>SQL: step 7, -28.98</title></circle><circle cx='145.8' cy='763.8' r='3.6' fill='#be123c'><title>SQL: step 8, -8.83</title></circle><circle cx='159.7' cy='745.5' r='3.6' fill='#be123c'><title>SQL: step 9, -6.41</title></circle><circle cx='173.7' cy='658.8' r='3.6' fill='#be123c'><title>SQL: step 10, 5.08</title></circle><circle cx='187.7' cy='463.6' r='3.6' fill='#be123c'><title>SQL: step 11, 30.94</title></circle><circle cx='201.6' cy='449.5' r='3.6' fill='#be123c'><title>SQL: step 12, 32.81</title></circle><circle cx='215.6' cy='415.9' r='3.6' fill='#be123c'><title>SQL: step 13, 37.27</title></circle><circle cx='229.6' cy='420.0' r='3.6' fill='#be123c'><title>SQL: step 14, 36.72</title></circle><circle cx='243.5' cy='308.5' r='3.6' fill='#be123c'><title>SQL: step 15, 51.48</title></circle><circle cx='257.5' cy='287.3' r='3.6' fill='#be123c'><title>SQL: step 16, 54.30</title></circle><circle cx='271.5' cy='264.3' r='3.6' fill='#be123c'><title>SQL: step 17, 57.34</title></circle><circle cx='285.4' cy='277.9' r='3.6' fill='#be123c'><title>SQL: step 18, 55.55</title></circle><circle cx='299.4' cy='245.4' r='3.6' fill='#be123c'><title>SQL: step 19, 59.84</title></circle><circle cx='313.4' cy='282.6' r='3.6' fill='#be123c'><title>SQL: step 20, 54.92</title></circle><circle cx='327.3' cy='216.5' r='3.6' fill='#be123c'><title>SQL: step 21, 63.67</title></circle><circle cx='341.3' cy='284.4' r='3.6' fill='#be123c'><title>SQL: step 22, 54.69</title></circle><circle cx='355.3' cy='233.1' r='3.6' fill='#be123c'><title>SQL: step 23, 61.48</title></circle><circle cx='369.2' cy='256.1' r='3.6' fill='#be123c'><title>SQL: step 24, 58.44</title></circle><circle cx='383.2' cy='246.0' r='3.6' fill='#be123c'><title>SQL: step 25, 59.77</title></circle><circle cx='397.2' cy='201.2' r='3.6' fill='#be123c'><title>SQL: step 26, 65.70</title></circle><circle cx='411.1' cy='228.9' r='3.6' fill='#be123c'><title>SQL: step 27, 62.03</title></circle><circle cx='425.1' cy='232.5' r='3.6' fill='#be123c'><title>SQL: step 28, 61.56</title></circle><circle cx='439.1' cy='179.4' r='3.6' fill='#be123c'><title>SQL: step 29, 68.59</title></circle><circle cx='453.0' cy='214.8' r='3.6' fill='#be123c'><title>SQL: step 30, 63.91</title></circle><circle cx='467.0' cy='189.4' r='3.6' fill='#be123c'><title>SQL: step 31, 67.27</title></circle><circle cx='480.9' cy='181.7' r='3.6' fill='#be123c'><title>SQL: step 32, 68.28</title></circle><circle cx='494.9' cy='169.4' r='3.6' fill='#be123c'><title>SQL: step 33, 69.92</title></circle><circle cx='508.9' cy='175.9' r='3.6' fill='#be123c'><title>SQL: step 34, 69.06</title></circle><circle cx='522.8' cy='147.5' r='3.6' fill='#be123c'><title>SQL: step 35, 72.81</title></circle><circle cx='536.8' cy='212.4' r='3.6' fill='#be123c'><title>SQL: step 36, 64.22</title></circle><circle cx='550.8' cy='157.0' r='3.6' fill='#be123c'><title>SQL: step 37, 71.56</title></circle><circle cx='564.7' cy='165.8' r='3.6' fill='#be123c'><title>SQL: step 38, 70.39</title></circle><circle cx='578.7' cy='146.4' r='3.6' fill='#be123c'><title>SQL: step 39, 72.97</title></circle><circle cx='592.7' cy='161.1' r='3.6' fill='#be123c'><title>SQL: step 40, 71.02</title></circle><circle cx='606.6' cy='139.9' r='3.6' fill='#be123c'><title>SQL: step 41, 73.83</title></circle><circle cx='620.6' cy='161.7' r='3.6' fill='#be123c'><title>SQL: step 42, 70.94</title></circle><circle cx='634.6' cy='168.2' r='3.6' fill='#be123c'><title>SQL: step 43, 70.08</title></circle><circle cx='648.5' cy='138.1' r='3.6' fill='#be123c'><title>SQL: step 44, 74.06</title></circle><circle cx='662.5' cy='134.0' r='3.6' fill='#be123c'><title>SQL: step 45, 74.61</title></circle><circle cx='676.5' cy='169.4' r='3.6' fill='#be123c'><title>SQL: step 46, 69.92</title></circle><circle cx='690.4' cy='157.6' r='3.6' fill='#be123c'><title>SQL: step 47, 71.48</title></circle><circle cx='704.4' cy='146.4' r='3.6' fill='#be123c'><title>SQL: step 48, 72.97</title></circle><circle cx='718.4' cy='140.5' r='3.6' fill='#be123c'><title>SQL: step 49, 73.75</title></circle><circle cx='732.3' cy='154.0' r='3.6' fill='#be123c'><title>SQL: step 50, 71.95</title></circle><circle cx='746.3' cy='149.3' r='3.6' fill='#be123c'><title>SQL: step 51, 72.58</title></circle><circle cx='760.3' cy='128.1' r='3.6' fill='#be123c'><title>SQL: step 52, 75.39</title></circle><circle cx='774.2' cy='165.8' r='3.6' fill='#be123c'><title>SQL: step 53, 70.39</title></circle><circle cx='788.2' cy='138.7' r='3.6' fill='#be123c'><title>SQL: step 54, 73.98</title></circle><circle cx='802.2' cy='129.9' r='3.6' fill='#be123c'><title>SQL: step 55, 75.16</title></circle><circle cx='816.1' cy='128.1' r='3.6' fill='#be123c'><title>SQL: step 56, 75.39</title></circle><circle cx='830.1' cy='132.8' r='3.6' fill='#be123c'><title>SQL: step 57, 74.77</title></circle><circle cx='844.1' cy='154.0' r='3.6' fill='#be123c'><title>SQL: step 58, 71.95</title></circle><circle cx='858.0' cy='149.9' r='3.6' fill='#be123c'><title>SQL: step 59, 72.50</title></circle><circle cx='872.0' cy='106.3' r='3.6' fill='#be123c'><title>SQL: step 60, 78.28</title></circle>
+      </svg>
+      <div class="legend"><span><i style='background:#be123c'></i>SQL</span></div>
+    </figure>
+    
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Paper Alignment Tables</h2>
+      <h3>Search-R1 / VT-Search</h3>
+      <p class="note">The current Search validation has reached step 60. The paper row is Table 5, Qwen2.5-7B, VT-Search-base (GRPO). The original job stopped before the intended 1005-step target due to walltime; the latest saved checkpoint is global_step_60. Resume job 8045291 is currently queued (qw); parsed resume metric rows: 0.</p>
+      <div class='table-wrap'><table><thead><tr><th>Dataset</th><th>Current</th><th>Paper</th><th>Gap</th></tr></thead><tbody><tr><td>NQ</td><td>48.39%</td><td>49.30%</td><td><span class='warn'>-0.91</span></td></tr><tr><td>TriviaQA</td><td>65.21%</td><td>66.20%</td><td><span class='warn'>-0.99</span></td></tr><tr><td>PopQA</td><td>46.23%</td><td>50.20%</td><td><span class='warn'>-3.97</span></td></tr><tr><td>HotpotQA</td><td>44.82%</td><td>44.80%</td><td><span class='good'>0.02</span></td></tr><tr><td>2Wiki</td><td>42.37%</td><td>45.30%</td><td><span class='warn'>-2.93</span></td></tr><tr><td>MuSiQue</td><td>19.20%</td><td>19.30%</td><td><span class='warn'>-0.10</span></td></tr><tr><td>Bamboogle</td><td>44.00%</td><td>46.40%</td><td><span class='warn'>-2.40</span></td></tr></tbody></table></div>
+      
+    <figure class="bar-chart" style="max-width:920px">
+      <figcaption><strong>Search-R1 Step-60 Per-Dataset Alignment</strong><span>current / paper target / gap</span></figcaption>
+      <div class="bar-legend"><span><i class="current-swatch"></i>current</span><span><i class="target-swatch"></i>paper</span></div>
+      
+          <div class="bar-row">
+            <div class="bar-name">NQ</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:74.47%"></div>
+              <div class="bar current" style="width:73.10%"></div>
+            </div>
+            <div class="bar-value">48.39% / 49.30% <b class="warn">-0.91</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">TriviaQA</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:100.00%"></div>
+              <div class="bar current" style="width:98.50%"></div>
+            </div>
+            <div class="bar-value">65.21% / 66.20% <b class="warn">-0.99</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">PopQA</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:75.83%"></div>
+              <div class="bar current" style="width:69.84%"></div>
+            </div>
+            <div class="bar-value">46.23% / 50.20% <b class="warn">-3.97</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">HotpotQA</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:67.67%"></div>
+              <div class="bar current" style="width:67.71%"></div>
+            </div>
+            <div class="bar-value">44.82% / 44.80% <b class="good">0.02</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">2Wiki</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:68.43%"></div>
+              <div class="bar current" style="width:64.01%"></div>
+            </div>
+            <div class="bar-value">42.37% / 45.30% <b class="warn">-2.93</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">MuSiQue</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:29.15%"></div>
+              <div class="bar current" style="width:29.00%"></div>
+            </div>
+            <div class="bar-value">19.20% / 19.30% <b class="warn">-0.10</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">Bamboogle</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:70.09%"></div>
+              <div class="bar current" style="width:66.47%"></div>
+            </div>
+            <div class="bar-value">44.00% / 46.40% <b class="warn">-2.40</b></div>
+          </div>
+        
+    </figure>
+    
+
+      <h3>VT-DeepSearch</h3>
+      <p class="note">DeepSearch policy/base model is aligned with the paper: the paper says VT-DeepSearch starts from Qwen3-8B, local <code>train_8b.sh</code> uses <code>Qwen/Qwen3-8B</code>, and this run used the cached <code>Qwen/Qwen3-8B</code> snapshot. The paper's <code>+ QwQ-32B</code> row is an evaluation-time summarization/browser-agent setting, not the RL-trained policy model. Current training validation uses cached/snippet-only search behavior; the README says official eval enables further snippet processing and optionally QwQ-32B summarization, so the training-time curve is not a final paper-score evaluation. This run consumed the available 10-epoch dataloader schedule: 1071 train rows, batch 128, <code>drop_last=True</code> gives 8 updates per epoch and 80 updates total, so the job stopped before the configured 100-step cap. The reward curve was still active rather than clearly plateaued.</p>
+      <div class='table-wrap'><table><thead><tr><th>Benchmark</th><th>Current</th><th>Best During Run</th><th>Paper Snippets-Only</th><th>Gap</th></tr></thead><tbody><tr><td>GAIA</td><td>9.71%</td><td>12.62% @ 50</td><td>32.00%</td><td><span class='warn'>-22.29</span></td></tr><tr><td>HLE</td><td>2.53%</td><td>2.58% @ 60</td><td>7.80%</td><td><span class='warn'>-5.27</span></td></tr></tbody></table></div>
+
+      <h3>VT-SQL</h3>
+      <p class="note">The SQL run completed with qacct failed=0 and exit_status=0. Step 50 is slightly better than step 60 on Spider Test and Spider Realistic, which is worth noting if the paper allows best-checkpoint selection.</p>
+      <div class='table-wrap'><table><thead><tr><th>Dataset</th><th>Current Final</th><th>Best During Run</th><th>Paper</th><th>Gap</th></tr></thead><tbody><tr><td>Spider Dev</td><td>83.08%</td><td>83.08% @ 60</td><td>83.90%</td><td><span class='warn'>-0.82</span></td></tr><tr><td>Spider Test</td><td>83.28%</td><td>83.42% @ 50</td><td>83.40%</td><td><span class='warn'>-0.12</span></td></tr><tr><td>Spider Realistic</td><td>79.33%</td><td>80.51% @ 50</td><td>81.30%</td><td><span class='warn'>-1.97</span></td></tr><tr><td>Spider-DK</td><td>70.65%</td><td>70.65% @ 60</td><td>71.60%</td><td><span class='warn'>-0.95</span></td></tr><tr><td>Spider-Syn</td><td>71.08%</td><td>71.08% @ 60</td><td>73.40%</td><td><span class='warn'>-2.32</span></td></tr></tbody></table></div>
+      
+    <figure class="bar-chart" style="max-width:920px">
+      <figcaption><strong>SQL Final Per-Dataset Alignment</strong><span>current / paper target / gap</span></figcaption>
+      <div class="bar-legend"><span><i class="current-swatch"></i>current</span><span><i class="target-swatch"></i>paper</span></div>
+      
+          <div class="bar-row">
+            <div class="bar-name">Spider Dev</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:100.00%"></div>
+              <div class="bar current" style="width:99.02%"></div>
+            </div>
+            <div class="bar-value">83.08% / 83.90% <b class="warn">-0.82</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">Spider Test</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:99.40%"></div>
+              <div class="bar current" style="width:99.26%"></div>
+            </div>
+            <div class="bar-value">83.28% / 83.40% <b class="warn">-0.12</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">Spider Realistic</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:96.90%"></div>
+              <div class="bar current" style="width:94.55%"></div>
+            </div>
+            <div class="bar-value">79.33% / 81.30% <b class="warn">-1.97</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">Spider-DK</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:85.34%"></div>
+              <div class="bar current" style="width:84.21%"></div>
+            </div>
+            <div class="bar-value">70.65% / 71.60% <b class="warn">-0.95</b></div>
+          </div>
+        
+          <div class="bar-row">
+            <div class="bar-name">Spider-Syn</div>
+            <div class="bar-track">
+              <div class="bar target" style="width:87.49%"></div>
+              <div class="bar current" style="width:84.72%"></div>
+            </div>
+            <div class="bar-value">71.08% / 73.40% <b class="warn">-2.32</b></div>
+          </div>
+        
+    </figure>
+    
+    </section>
+
+    <section class="panel">
+      <h2>Run Metadata</h2>
+      <div class='table-wrap'><table><thead><tr><th>Run</th><th>Model</th><th>Job</th><th>State</th><th>W&amp;B</th><th>Metric mtime</th><th>Recent checkpoints</th></tr></thead><tbody><tr><td>Search-R1 / VT-Search</td><td>Qwen/Qwen2.5-7B</td><td>8027185</td><td>stopped (exit 137)</td><td><a href='https://wandb.ai/team-sasya/search_r1_baseline/runs/1huoj1tx'>https://wandb.ai/team-sasya/search_r1_baseline/runs/1huoj1tx</a></td><td>2026-07-01 11:31:07 JST</td><td>global_step_40, global_step_50, global_step_60</td></tr><tr><td>Search-R1 / VT-Search resume from global_step_60</td><td>Qwen/Qwen2.5-7B</td><td>8045291</td><td>queued (qw)</td><td>pending</td><td>n/a</td><td>global_step_40, global_step_50, global_step_60</td></tr><tr><td>VT-DeepSearch</td><td>Qwen/Qwen3-8B</td><td>8033338</td><td>completed</td><td><a href='https://wandb.ai/team-sasya/deepsearch/runs/8nxnyiz3'>https://wandb.ai/team-sasya/deepsearch/runs/8nxnyiz3</a></td><td>2026-06-30 23:44:30 JST</td><td>global_step_60, global_step_70, global_step_80</td></tr><tr><td>VT-SQL</td><td>Qwen/Qwen2.5-Coder-7B-Instruct</td><td>8034476</td><td>completed</td><td><a href='https://wandb.ai/team-sasya/sqlcoder/runs/iev90k7t'>https://wandb.ai/team-sasya/sqlcoder/runs/iev90k7t</a></td><td>2026-06-30 18:28:26 JST</td><td>global_step_50, global_step_55, global_step_60</td></tr></tbody></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Hyperparameters Appendix</h2>
+      <p class="note">Values are parsed from the submitted run override files on TSUBAME. Topology is reported as <code>nnodes / n_gpus_per_node</code>.</p>
+      <div class='table-wrap'><table><thead><tr><th>Parameter</th><th>Search-R1 / VT-Search</th><th>VT-DeepSearch</th><th>VT-SQL</th></tr></thead><tbody><tr><td>Model</td><td>/gs/bs/tga-digitaltwin/sasya/hf-cache/hub/models--Qwen--Qwen2.5-7B/snapshots/d149729398750b98c0af14eb82c78cfe92750796</td><td>/gs/bs/tga-digitaltwin/sasya/hf-cache/hub/models--Qwen--Qwen3-8B/snapshots/b968826d9c46dd6066d109eabc6255188de91218</td><td>/gs/bs/tga-digitaltwin/sasya/hf-cache/hub/models--Qwen--Qwen2.5-Coder-7B-Instruct/snapshots/c03e6d358207e414f1eca0bb1891e29f1db0e242</td></tr><tr><td>Reward</td><td>search_r1_qa_em</td><td>deepsearch</td><td>sqlcoder</td></tr><tr><td>Algorithm</td><td>grpo</td><td>grpo</td><td>grpo</td></tr><tr><td>Train batch</td><td>512</td><td>128</td><td>256</td></tr><tr><td>N samples</td><td>16</td><td>16</td><td>5</td></tr><tr><td>PPO mini batch</td><td>64</td><td>128</td><td>256</td></tr><tr><td>LR</td><td>1e-6</td><td>1e-6</td><td>1e-6</td></tr><tr><td>Temperature</td><td>1.0</td><td>1.0</td><td>0.6</td></tr><tr><td>Top-p</td><td>1.0</td><td>1.0</td><td>0.95</td></tr><tr><td>Val temperature</td><td>0.0</td><td>n/a</td><td>0.0</td></tr><tr><td>Val top-p</td><td>1.0</td><td>n/a</td><td>0.95</td></tr><tr><td>Max turns</td><td>2</td><td>5</td><td>5</td></tr><tr><td>Prompt / response</td><td>4096 / 4096</td><td>2048 / 8196</td><td>4096 / 4096</td></tr><tr><td>Action / obs</td><td>2048 / 1024</td><td>8196 / 4096</td><td>2048 / 1024</td></tr><tr><td>vLLM memory</td><td>0.4</td><td>0.6</td><td>0.8</td></tr><tr><td>Topology</td><td>2 / 4</td><td>2 / 4</td><td>2 / 4</td></tr><tr><td>Save/test freq</td><td>10 / 20</td><td>10 / 10</td><td>5 / 10</td></tr><tr><td>Total epochs</td><td>15</td><td>10</td><td>30</td></tr><tr><td>Total training steps</td><td>1005</td><td>100</td><td>n/a</td></tr><tr><td>Observed metric steps</td><td>68</td><td>80</td><td>60</td></tr></tbody></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Caveats And Next Checks</h2>
+      <ul>
+        <li>Search-R1 original job 8027185 stopped with nonzero exit after the 24h walltime. It reached logged train step 68 and validation step 60, but the latest saved checkpoint is global_step_60; do not treat the current gap as a final 1005-step result.</li>
+        <li>Search-R1 resume job 8045291 has been submitted from global_step_60 and is currently queued (qw). Startup verification is still pending until allocation starts: checkpoint precheck, Ray/vLLM/tool server startup, W&B run creation, and first resumed train step.</li>
+        <li>DeepSearch ended cleanly at metric step 80 despite the submitted config saying 100 total steps. The current evidence points to dataloader/epoch exhaustion: official train split has 1071 rows, batch size is 128, and verl uses <code>drop_last=True</code>, yielding 8 steps per epoch and 80 updates across 10 epochs.</li>
+        <li>DeepSearch policy model is aligned to the paper as <code>Qwen/Qwen3-8B</code>. Paper Table 7's <code>+ QwQ-32B</code> row requires a separate official evaluation path with QwQ-32B summarization; it is not a different trained policy model.</li>
+        <li>SQL is close to the paper target; if selecting best checkpoint is legitimate under the official recipe, step 50 may slightly improve Spider Test and Spider Realistic.</li>
+      </ul>
+    </section>
+
+    <footer>
+      Data file: <code>docs/reports/baseline_report_20260701_data.json</code>. HTML is standalone and does not load external JavaScript.
+    </footer>
+  </main>
+</body>
+</html>

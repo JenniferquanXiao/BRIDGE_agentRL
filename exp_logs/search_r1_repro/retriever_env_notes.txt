@@ -1,0 +1,5 @@
+faiss-gpu conda install failed because cached packages under /data1/sasya/conda_pkgs verified as corrupted:
+- libcublas-11.11.3.6-0 missing/incorrect size
+- libfaiss-1.8.0-h5aaf3ed_0_cuda11.4.4 missing headers/libs/incorrect size
+Retry strategy: use a fresh CONDA_PKGS_DIRS=/data1/sasya/conda_pkgs_repro_search instead of deleting existing cache.
+/data1/sasya/conda_pkgs_corrupt_backup_20260629_032146

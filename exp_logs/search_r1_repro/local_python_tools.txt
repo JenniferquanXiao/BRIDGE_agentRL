@@ -1,0 +1,6 @@
+/usr/bin/python3
+Python 3.12.3
+/home/sasya/miniconda3/condabin/conda
+/home/sasya/miniconda3/condabin/mamba
+/home/sasya/.local/bin/uv
+uv 0.9.6

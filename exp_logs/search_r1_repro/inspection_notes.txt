@@ -1,0 +1,6 @@
+Script inspection notes:
+- README quick start references examples/train/search_r1/train.sh, but current directory has train_3b.sh/train_3b_dapo.sh/train_7b.sh/train_7b_dapo.sh.
+- train_7b.sh defaults: Qwen/Qwen2.5-7B, GRPO, n_gpus_per_node=8, n=16, total_training_steps=1005, batch_size=512, max_turns=2, lr=1e-6, reward_manager=search_r1_qa_em, mask_observations=True.
+- train_7b.sh hard-codes /home/aiops/jiangdf/miniconda3/envs/search/bin/python for retriever; do not run unmodified here.
+- train_3b.sh is locally adapted: CUDA_VISIBLE_DEVICES=4,5,6,7, /ephemeral/quan paths, Qwen2.5-3B local model path, total_training_steps=300, n_gpus_per_node=4.
+- SearchRetrievalTool reads RETRIEVER_URL, RETRIEVER_TOPK, RETRIEVER_TIMEOUT and posts to /retrieve.
