@@ -15,6 +15,7 @@
 Note that we don't combine the main with ray_trainer as ray_trainer is used by other mpain.
 """
 
+import inspect
 import os
 import socket
 
@@ -377,13 +378,24 @@ def create_rl_dataset(data_paths, data_config, tokenizer, processor, is_train=Tr
         dataset_cls = RLHFDataset
     print(f"Using dataset class: {dataset_cls.__name__}")
 
+    # Only pass max_samples when the dataset class supports it (custom classes may not)
+    init_params = inspect.signature(dataset_cls.__init__).parameters
+    accepts_max_samples = "max_samples" in init_params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in init_params.values()
+    )
+    if not accepts_max_samples and max_samples > 0:
+        raise TypeError(
+            f"data.{'train' if is_train else 'val'}_max_samples={max_samples} is set, but dataset class "
+            f"{dataset_cls.__name__} does not accept a max_samples argument"
+        )
+
     # Instantiate the dataset using the determined dataset class
     dataset = dataset_cls(
         data_files=data_paths,
         tokenizer=tokenizer,
         processor=processor,
         config=data_config,
-        max_samples=max_samples,
+        **({"max_samples": max_samples} if accepts_max_samples else {}),
     )
 
     return dataset

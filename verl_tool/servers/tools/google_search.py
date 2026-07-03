@@ -43,8 +43,11 @@ def _env_str(name: str, default: Optional[str]) -> Optional[str]:
 
 
 class AsyncLRUCache:
-    """Thread-safe LRU cache for async operations"""
-    
+    """Thread-safe LRU cache for async operations.
+
+    max_size <= 0 means unbounded; ttl_seconds <= 0 means entries never expire.
+    """
+
     def __init__(self, max_size: int = 10000, ttl_seconds: int = 3600):
         self.max_size = max_size
         self.ttl_seconds = ttl_seconds
@@ -69,11 +72,12 @@ class AsyncLRUCache:
     async def set(self, key: str, value: Any):
         async with self._lock:
             # Remove oldest if at capacity
-            while len(self._cache) >= self.max_size:
-                oldest_key = next(iter(self._cache))
-                del self._cache[oldest_key]
-                del self._timestamps[oldest_key]
-            
+            if self.max_size > 0:
+                while len(self._cache) >= self.max_size:
+                    oldest_key = next(iter(self._cache))
+                    del self._cache[oldest_key]
+                    del self._timestamps[oldest_key]
+
             self._cache[key] = value
             self._timestamps[key] = time.time()
 
