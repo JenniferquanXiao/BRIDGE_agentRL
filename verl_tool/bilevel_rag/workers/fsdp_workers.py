@@ -12,7 +12,7 @@ from verl.single_controller.base.decorator import make_nd_compute_dataproto_disp
 from verl.utils.device import get_device_id
 from verl.utils.fsdp_utils import load_fsdp_model_to_gpu, offload_fsdp_model_to_cpu
 from verl.utils.profiler import DistProfiler
-from verl.utils.torch_functional import logprobs_from_logits
+from verl.utils.torch_functional import logprobs_from_logits, logprobs_from_logits_v2
 from verl.workers.fsdp_workers import ActorRolloutRefWorker as VerlActorRolloutRefWorker
 from verl.workers.fsdp_workers import AsyncActorRolloutRefWorker as VerlAsyncActorRolloutRefWorker
 
@@ -152,6 +152,12 @@ def _pad_unpadded_partition(
     return input_ids, attention_mask.long(), position_ids, target_mask.float()
 
 
+def _logprobs_from_logits_for_device(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    if logits.device.type == "cpu":
+        return logprobs_from_logits_v2(logits, labels)
+    return logprobs_from_logits(logits, labels)
+
+
 class _BilevelActorMixin:
     """Add only the detached theta scorer; keep the original actor update path."""
 
@@ -243,7 +249,7 @@ class _BilevelActorMixin:
                 )
                 logits = output.logits[:, :-1, :].float() / temperature
                 labels = mb_input_ids[:, 1:]
-                token_logps = logprobs_from_logits(logits, labels)
+                token_logps = _logprobs_from_logits_for_device(logits, labels)
                 mask = mb_target_mask[:, 1:]
                 row_logps.index_copy_(0, idx, (token_logps * mask).sum(dim=-1).float())
             forward_s += time.perf_counter() - forward_start

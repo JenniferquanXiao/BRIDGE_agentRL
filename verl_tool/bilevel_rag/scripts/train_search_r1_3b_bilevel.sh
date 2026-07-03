@@ -50,6 +50,8 @@ rl_alg=${RL_ALG:-grpo}
 rollout_n=${ROLLOUT_N:-16}
 train_batch_size=${TRAIN_BATCH_SIZE:-512}
 val_batch_size=${VAL_BATCH_SIZE:-2048}
+train_max_samples=${TRAIN_MAX_SAMPLES:--1}
+val_max_samples=${VAL_MAX_SAMPLES:--1}
 ppo_mini_batch_size=${PPO_MINI_BATCH_SIZE:-64}
 ppo_micro_batch_size_per_gpu=${PPO_MICRO_BATCH_SIZE_PER_GPU:-1}
 logprob_micro_batch_size_per_gpu=${LOGPROB_MICRO_BATCH_SIZE_PER_GPU:-8}
@@ -133,6 +135,9 @@ freeze_theta=${FREEZE_THETA:-false}
 disable_eta_updates=${DISABLE_ETA_UPDATES:-false}
 allow_missing_eta_checkpoint=${ALLOW_MISSING_ETA_CHECKPOINT:-false}
 initial_eta_adapter_path=${INITIAL_ETA_ADAPTER_PATH:-null}
+bilevel_retriever_faiss_gpu=${BILEVEL_RETRIEVER_FAISS_GPU:-1}
+bilevel_tool_workers=${BILEVEL_TOOL_WORKERS:-${TOOL_WORKERS:-8}}
+retriever_python=${RETRIEVER_PYTHON:-python}
 server_eta_adapter_path="${runtime_root}/runtime/eta_latest"
 if [[ -n "${initial_eta_adapter_path}" && "${initial_eta_adapter_path}" != "null" && "${initial_eta_adapter_path}" != "None" ]]; then
   if [[ ! -d "${initial_eta_adapter_path}" ]]; then
@@ -186,10 +191,20 @@ tool_port=${TOOL_PORT:-$(shuf -i 30000-31000 -n 1)}
 tool_server_url=http://${tool_host}:${tool_port}/get_observation
 
 action_stop_tokens=${ACTION_STOP_TOKENS:-"</search>,</answer>"}
-action_stop_tokens_file="$(mktemp)"
+action_stop_tokens_file_owned=0
+if [[ -n "${ACTION_STOP_TOKENS_FILE:-}" ]]; then
+  action_stop_tokens_file="${ACTION_STOP_TOKENS_FILE}"
+  mkdir -p "$(dirname "${action_stop_tokens_file}")"
+else
+  action_stop_tokens_dir=${ACTION_STOP_TOKENS_DIR:-"${runtime_root}/runtime"}
+  mkdir -p "${action_stop_tokens_dir}"
+  action_stop_tokens_file="$(mktemp "${action_stop_tokens_dir}/action_stop_tokens.XXXXXX")"
+  action_stop_tokens_file_owned=1
+fi
 echo -e -n "${action_stop_tokens}" > "${action_stop_tokens_file}"
 
-python -m verl_tool.bilevel_rag.retrieval.server \
+retriever_args=(
+  -m verl_tool.bilevel_rag.retrieval.server
   --index_path "${index_file}" \
   --corpus_path "${corpus_file}" \
   --retriever_model "${retriever_model}" \
@@ -197,14 +212,19 @@ python -m verl_tool.bilevel_rag.retrieval.server \
   --topk "${server_internal_topk}" \
   --q_temperature "${q_temperature}" \
   --host "${retriever_host}" \
-  --port "${retriever_port}" \
-  --faiss_gpu &
+  --port "${retriever_port}"
+)
+if [[ "${bilevel_retriever_faiss_gpu}" == "1" || "${bilevel_retriever_faiss_gpu}" == "true" || "${bilevel_retriever_faiss_gpu}" == "True" ]]; then
+  retriever_args+=(--faiss_gpu)
+fi
+
+"${retriever_python}" "${retriever_args[@]}" &
 retriever_pid=$!
 
 python -m verl_tool.bilevel_rag.tool_server.server \
   --host "${tool_host}" \
   --port "${tool_port}" \
-  --workers_per_tool 8 \
+  --workers_per_tool "${bilevel_tool_workers}" \
   --retriever_url "${retriever_url}" \
   --topk "${topk}" \
   --internal_topk "${server_internal_topk}" &
@@ -212,9 +232,35 @@ tool_pid=$!
 
 cleanup() {
   kill "${tool_pid}" "${retriever_pid}" 2>/dev/null || true
-  rm -f "${action_stop_tokens_file}"
+  if [[ "${action_stop_tokens_file_owned}" == "1" ]]; then
+    rm -f "${action_stop_tokens_file}"
+  fi
 }
 trap cleanup EXIT
+
+for _ in $(seq 1 120); do
+  if curl -fsS --max-time 10 "http://127.0.0.1:${retriever_port}/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 5
+done
+
+curl -fsS --max-time 30 "http://127.0.0.1:${retriever_port}/health" >/dev/null
+curl -fsS --max-time 30 -X POST "${retriever_url}" \
+  -H 'Content-Type: application/json' \
+  -d '{"queries":["bilevel retriever readiness probe"],"topk":1,"return_scores":true}' >/dev/null
+
+for _ in $(seq 1 60); do
+  if curl -fsS --max-time 5 "http://${tool_host}:${tool_port}/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+
+curl -fsS --max-time 10 "http://${tool_host}:${tool_port}/health" >/dev/null
+curl -fsS --max-time 60 -X POST "${tool_server_url}" \
+  -H 'Content-Type: application/json' \
+  -d '{"trajectory_ids":["bilevel-probe"],"actions":["<search>Who wrote the novel 1984?</search>"],"extra_fields":[{"question":"Who wrote the novel 1984?","ground_truth":["George Orwell"],"bilevel_prefix_text":"Question: Who wrote the novel 1984?\n"}]}' >/dev/null
 
 python -m verl_tool.bilevel_rag.trainer.main_ppo \
   algorithm.adv_estimator=${rl_alg} \
@@ -222,6 +268,8 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   data.val_files="${val_data}" \
   data.train_batch_size=${train_batch_size} \
   data.val_batch_size=${val_batch_size} \
+  data.train_max_samples=${train_max_samples} \
+  data.val_max_samples=${val_max_samples} \
   data.max_prompt_length=${max_prompt_length} \
   data.max_response_length=${max_response_length} \
   data.truncation=right \
@@ -343,4 +391,3 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.post_update_eta_metrics=${post_update_eta_metrics} \
   +bilevel_rag.post_update_eta_metric_max_events=${post_update_eta_metric_max_events} \
   "$@"
-

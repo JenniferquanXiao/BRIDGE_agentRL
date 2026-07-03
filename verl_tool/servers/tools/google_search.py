@@ -18,6 +18,30 @@ from .utils.web_agent_utils import generate_webpage_to_reasonchain, get_prev_rea
 faulthandler.enable()
 DEBUG=False
 
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        print(f"Invalid integer for {name}={value!r}; using {default}")
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_str(name: str, default: Optional[str]) -> Optional[str]:
+    value = os.getenv(name)
+    return value if value else default
+
+
 class AsyncLRUCache:
     """Thread-safe LRU cache for async operations"""
     
@@ -32,7 +56,7 @@ class AsyncLRUCache:
         async with self._lock:
             if key in self._cache:
                 # Check TTL
-                if time.time() - self._timestamps[key] > self.ttl_seconds:
+                if self.ttl_seconds > 0 and time.time() - self._timestamps[key] > self.ttl_seconds:
                     del self._cache[key]
                     del self._timestamps[key]
                     return None
@@ -52,6 +76,9 @@ class AsyncLRUCache:
             
             self._cache[key] = value
             self._timestamps[key] = time.time()
+
+    def __len__(self) -> int:
+        return len(self._cache)
 
 
 class GoogleSearchEngine:
@@ -121,7 +148,10 @@ class GoogleSearchEngine:
                         except json.JSONDecodeError:
                             continue
                 
-                print(f"Loaded {cache_entries} cache entries from {self._cache_file}")
+                print(
+                    f"Loaded {cache_entries} cache entries from {self._cache_file}; "
+                    f"retained {len(self._memory_cache)} in memory"
+                )
                 
         except Exception as e:
             print(f"Failed to load cache: {e}")
@@ -428,6 +458,13 @@ class GoogleSearchTool(BaseTool):
     ):
         """Initialize the search tool with production settings."""
         super().__init__(num_workers)
+
+        cache_file = _env_str("GOOGLE_SEARCH_CACHE_FILE", cache_file)
+        cache_size = _env_int("GOOGLE_SEARCH_CACHE_SIZE", cache_size)
+        cache_ttl = _env_int("GOOGLE_SEARCH_CACHE_TTL", cache_ttl)
+        process_snippets = _env_bool("GOOGLE_SEARCH_PROCESS_SNIPPETS", process_snippets)
+        summ_model_url = _env_str("GOOGLE_SEARCH_SUMM_MODEL_URL", summ_model_url)
+        summ_model_path = _env_str("GOOGLE_SEARCH_SUMM_MODEL_PATH", summ_model_path)
         
         # Validate API key
         if api_key is None:

@@ -36,7 +36,12 @@ from verl_tool.agent_loop import AgentLoopManager as _DefaultAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import AgentLoopManager as BilevelAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import VerlToolAgentLoop as _BilevelLoopRegistration
 from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
-from verl_tool.bilevel_rag.rag.events import build_likelihood_rows, extract_bilevel_events, truncate_bilevel_events
+from verl_tool.bilevel_rag.rag.events import (
+    build_likelihood_rows,
+    extract_bilevel_events,
+    summarize_bilevel_events,
+    truncate_bilevel_events,
+)
 from verl_tool.bilevel_rag.rag.retrieval_audit import write_retrieval_audit
 from verl_tool.trainer.ppo.metric_util import compute_data_metrics, process_validation_metrics
 from verl_tool.trainer.ppo.ray_trainer import AgentRayPPOTrainer
@@ -146,12 +151,19 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         return {"bilevel/retrieval_audit_events": float(written)}
 
     def _run_bilevel_updates(self, batch: DataProto, global_step: int, is_last_step: bool):
-        events = extract_bilevel_events(
+        rollout_row_count = len(batch.batch)
+        raw_events = extract_bilevel_events(
             batch,
             max_gold_answers=int(self.config.get("bilevel_rag", {}).get("max_gold_answers", 4)),
         )
-        if not events:
-            return {}, batch
+        raw_candidate_count = sum(len(event.faiss_indices) for event in raw_events)
+        if not raw_events:
+            return summarize_bilevel_events(
+                [],
+                raw_event_count=0,
+                raw_candidate_count=0,
+                rollout_row_count=rollout_row_count,
+            ), batch
 
         cfg = self.config.get("bilevel_rag", {})
         eta_updates_disabled = bool(cfg.get("disable_eta_updates", False))
@@ -166,18 +178,22 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             eta_rl_weight = eta_manager.eta_rl_weight_at(global_step)
             q_temperature = eta_manager.q_temperature_at(global_step)
             posterior_temperature = eta_manager.posterior_temperature_at(global_step)
-        raw_candidate_count = sum(len(event.faiss_indices) for event in events)
-        events = truncate_bilevel_events(events, internal_topk)
+        events = truncate_bilevel_events(raw_events, internal_topk)
         metrics = {
             "bilevel/internal_topk": float(internal_topk),
             "bilevel/eta_rl_weight": float(eta_rl_weight),
             "bilevel/q_temperature": float(q_temperature),
             "bilevel/posterior_temperature": float(posterior_temperature),
-            "bilevel/raw_candidate_count": float(raw_candidate_count),
-            "bilevel/candidate_count": float(sum(len(event.faiss_indices) for event in events)),
         }
+        metrics.update(
+            summarize_bilevel_events(
+                events,
+                raw_event_count=len(raw_events),
+                raw_candidate_count=raw_candidate_count,
+                rollout_row_count=rollout_row_count,
+            )
+        )
         if not events:
-            metrics["bilevel/num_events"] = 0.0
             return metrics, batch
 
         metrics.update(self._maybe_write_retrieval_audit(events, global_step, is_last_step))
@@ -546,4 +562,3 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
                     pprint(f"Final validation metrics: {last_val_metrics}")
                     progress_bar.close()
                     return
-

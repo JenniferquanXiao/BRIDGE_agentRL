@@ -235,15 +235,47 @@ class FileLogger:
             directory = os.path.join(root_path, self.project_name)
             os.makedirs(directory, exist_ok=True)
             self.filepath = os.path.join(directory, f"{self.experiment_name}.jsonl")
-            print(f"Creating file logger at {self.filepath}")
-        self.fp = open(self.filepath, "w")
+        print(f"Creating file logger at {os.path.abspath(self.filepath)}")
+        try:
+            import orjson
+        except ImportError:
+            self._orjson = None
+            self.fp = open(self.filepath, "w")
+        else:
+            self._orjson = orjson
+            self.fp = open(self.filepath, "wb", buffering=0)
 
     def log(self, data, step):
         data = {"step": step, "data": data}
-        self.fp.write(json.dumps(data) + "\n")
+        if self._orjson is not None:
+            payload = self._orjson.dumps(
+                data,
+                default=_json_default,
+                option=self._orjson.OPT_SERIALIZE_NUMPY,
+            )
+            self.fp.write(payload + b"\n")
+        else:
+            self.fp.write(json.dumps(data, default=_json_default) + "\n")
 
     def finish(self):
         self.fp.close()
+
+
+def _json_default(obj):
+    if hasattr(obj, "detach") and hasattr(obj, "cpu") and hasattr(obj, "tolist"):
+        tensor = obj.detach().cpu()
+        if hasattr(tensor, "numel") and tensor.numel() == 1 and hasattr(tensor, "item"):
+            return tensor.item()
+        return tensor.tolist()
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, Enum):
+        return obj.value
+    if hasattr(obj, "item"):
+        return obj.item()
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    raise TypeError(f"Object of type {obj.__class__.__name__} is not JSON serializable")
 
 
 class _TensorboardAdapter:

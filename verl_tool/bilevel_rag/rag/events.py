@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from math import isfinite
 from typing import Any
 
 import numpy as np
@@ -162,6 +163,100 @@ def truncate_bilevel_events(events: list[BilevelEvent], internal_topk: int) -> l
     return truncated
 
 
+def _safe_mean(values: list[float]) -> float:
+    finite = [float(value) for value in values if isfinite(float(value))]
+    if not finite:
+        return 0.0
+    return float(sum(finite) / len(finite))
+
+
+def _safe_min(values: list[float]) -> float:
+    finite = [float(value) for value in values if isfinite(float(value))]
+    if not finite:
+        return 0.0
+    return float(min(finite))
+
+
+def _safe_max(values: list[float]) -> float:
+    finite = [float(value) for value in values if isfinite(float(value))]
+    if not finite:
+        return 0.0
+    return float(max(finite))
+
+
+def summarize_bilevel_events(
+    events: list[BilevelEvent],
+    *,
+    raw_event_count: int | None = None,
+    raw_candidate_count: int | None = None,
+    rollout_row_count: int | None = None,
+) -> dict[str, float]:
+    """Return W&B-friendly scalar diagnostics for retrieval-side training."""
+
+    event_count = len(events)
+    raw_events = event_count if raw_event_count is None else int(raw_event_count)
+    candidates = sum(len(event.faiss_indices) for event in events)
+    raw_candidates = candidates if raw_candidate_count is None else int(raw_candidate_count)
+    rollout_rows = 0 if rollout_row_count is None else int(rollout_row_count)
+    event_rows = {int(event.row_idx) for event in events}
+    event_trajectories = {event.trajectory_id for event in events if event.trajectory_id}
+    doc_ids = [doc_id for event in events for doc_id in event.doc_ids if doc_id]
+    selected_ranks = [float(event.selected_rank) for event in events]
+    advantages = [float(event.advantage) for event in events]
+    weights = [float(event.weight) for event in events]
+    query_chars = [float(len(event.query)) for event in events]
+    prefix_chars = [float(len(event.prefix_text)) for event in events]
+    gold_counts = [float(len(event.gold_answers)) for event in events]
+
+    selected_scores: list[float] = []
+    top_scores: list[float] = []
+    selected_old_logprobs: list[float] = []
+    for event in events:
+        if event.scores:
+            top_scores.append(float(event.scores[0]))
+        if 0 <= event.selected_rank < len(event.scores):
+            selected_scores.append(float(event.scores[event.selected_rank]))
+        if 0 <= event.selected_rank < len(event.old_logprobs):
+            selected_old_logprobs.append(float(event.old_logprobs[event.selected_rank]))
+
+    return {
+        "bilevel/raw_event_count": float(raw_events),
+        "bilevel/num_events": float(event_count),
+        "bilevel/raw_candidate_count": float(raw_candidates),
+        "bilevel/candidate_count": float(candidates),
+        "bilevel/rollout_row_count": float(rollout_rows),
+        "bilevel/event_row_count": float(len(event_rows)),
+        "bilevel/event_trajectory_count": float(len(event_trajectories)),
+        "bilevel/event_row_frac": float(len(event_rows) / rollout_rows) if rollout_rows > 0 else 0.0,
+        "bilevel/events_per_rollout_row": float(event_count / rollout_rows) if rollout_rows > 0 else 0.0,
+        "bilevel/events_dropped_by_truncation": float(max(raw_events - event_count, 0)),
+        "bilevel/event_truncation_frac": float(max(raw_events - event_count, 0) / raw_events) if raw_events > 0 else 0.0,
+        "bilevel/candidates_per_event": float(candidates / event_count) if event_count > 0 else 0.0,
+        "bilevel/raw_candidates_per_raw_event": float(raw_candidates / raw_events) if raw_events > 0 else 0.0,
+        "bilevel/selected_rank_mean": _safe_mean(selected_ranks),
+        "bilevel/selected_rank_max": _safe_max(selected_ranks),
+        "bilevel/selected_rank0_frac": (
+            float(sum(1 for rank in selected_ranks if rank == 0.0) / event_count) if event_count > 0 else 0.0
+        ),
+        "bilevel/advantage_mean": _safe_mean(advantages),
+        "bilevel/advantage_min": _safe_min(advantages),
+        "bilevel/advantage_max": _safe_max(advantages),
+        "bilevel/advantage_abs_mean": _safe_mean([abs(value) for value in advantages]),
+        "bilevel/advantage_positive_frac": (
+            float(sum(1 for value in advantages if value > 0.0) / event_count) if event_count > 0 else 0.0
+        ),
+        "bilevel/event_weight_mean": _safe_mean(weights),
+        "bilevel/event_weight_max": _safe_max(weights),
+        "bilevel/query_chars_mean": _safe_mean(query_chars),
+        "bilevel/prefix_chars_mean": _safe_mean(prefix_chars),
+        "bilevel/gold_answer_count_mean": _safe_mean(gold_counts),
+        "bilevel/doc_id_unique_frac": float(len(set(doc_ids)) / len(doc_ids)) if doc_ids else 0.0,
+        "bilevel/retriever_score_top0_mean": _safe_mean(top_scores),
+        "bilevel/retriever_score_selected_mean": _safe_mean(selected_scores),
+        "bilevel/old_logprob_selected_mean": _safe_mean(selected_old_logprobs),
+    }
+
+
 def build_likelihood_rows(events: list[BilevelEvent]) -> dict[str, list[Any]]:
     """Flatten events into event/candidate/gold rows for theta likelihood."""
 
@@ -185,4 +280,3 @@ def build_likelihood_rows(events: list[BilevelEvent]) -> dict[str, list[Any]]:
 
 def event_weights(events: list[BilevelEvent], device: torch.device | None = None) -> torch.Tensor:
     return torch.tensor([event.weight for event in events], dtype=torch.float32, device=device)
-
