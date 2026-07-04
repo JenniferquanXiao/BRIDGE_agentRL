@@ -49,7 +49,10 @@ class BilevelEtaManager:
         self.query_cfg = query_cfg
         initial_eta_adapter_path = self._optional_path(bilevel_cfg.get("initial_eta_adapter_path"))
         self.eta = E5QueryEncoder(query_cfg, adapter_path=initial_eta_adapter_path, trainable=True).to(device)
-        self.doc_store = FaissDocVectorStore(bilevel_cfg.get("index_path", "./data/search_r1/retriever_index/e5_Flat.index"))
+        self.doc_store = FaissDocVectorStore(
+            bilevel_cfg.get("index_path", "./data/search_r1/retriever_index/e5_Flat.index"),
+            use_mmap=bool(bilevel_cfg.get("doc_vector_mmap", False)),
+        )
         self.eta_lr = float(bilevel_cfg.get("eta_lr", 1e-5))
         self.eta_weight_decay = float(bilevel_cfg.get("eta_weight_decay", 0.0))
         self.eta_optim = self._build_optimizer()
