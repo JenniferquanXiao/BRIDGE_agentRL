@@ -1,16 +1,18 @@
 # BRIDGE Search-R1 Current Status
 
-Last updated: 2026-07-03 16:39 JST.
+Last updated: 2026-07-05 00:56 JST.
 
 ## Current Queue State
 
 ```text
-8059932 bridge_200 ua04001 qw 07/03/2026 13:23:44 slots=384
-8061368 bridge_rag ua04001 qw 07/03/2026 16:38:09 slots=384
-8061369 bridge_rl  ua04001 qw 07/03/2026 16:38:09 slots=384
+8059932 bridge_200 failed with exit_status=1 (Ray head-node memory OOM during step 2)
+8061368 bridge_rag deleted 2026-07-05 (qdel while hqw, owner decision; resubmit only with fixed code)
+8061369 bridge_rl  deleted 2026-07-05 (qdel while hqw, owner decision; resubmit only with fixed code)
 ```
 
-RAG-then-RL has not been submitted.
+No jobs from this project are in the TSUBAME queue. RAG-then-RL has not been
+submitted. Full incident archive and mitigation proposals:
+`exp_logs/bridge_search_r1/incident_20260703_formal_8059932_oom.md`.
 
 ## Main Formal Run
 
@@ -21,7 +23,9 @@ resource=node_f=2
 target=BRIDGE Search-R1 7B, 200 steps, full validation, GPU FAISS
 wandb=team-sasya/bridge_search_r1
 run_name=bridge-search-r1-7b-formal200-nodef2-wandb-tsubame_8059932
-state=queued
+state=failed_after_step1_ray_memory_oom
+qacct=failed=0 exit_status=1 ru_wallclock=12488.235 maxvmem=15.264T maxrss=774.863G
+wandb=https://wandb.ai/team-sasya/bridge_search_r1/runs/noykyim7
 ```
 
 Formal run manifest:
@@ -76,10 +80,59 @@ models, start Ray, or run training on the login node.
 Decoupled baseline monitor daemons:
 
 ```text
-bridge_rag_monitor_pid=4117724
+bridge_rag_monitor_pid=4117724 stale/not running as of 2026-07-04 19:24 JST
 bridge_rag_monitor_log=exp_logs/monitoring/bridge_rag_monitor.log
-bridge_rl_monitor_pid=4117755
+bridge_rl_monitor_pid=4117755 stale/not running as of 2026-07-04 19:24 JST
 bridge_rl_monitor_log=exp_logs/monitoring/bridge_rl_monitor.log
+```
+
+Latest failure/queue check, 2026-07-04 19:24-19:26 JST:
+
+```text
+formal qacct:
+job_id=8059932
+start_time=07/03/2026 16:55:41.349
+end_time=07/03/2026 20:23:49.584
+failed=0
+exit_status=1
+ru_wallclock=12488.235
+maxvmem=15.264T
+maxrss=774.863G
+
+formal log:
+retriever faiss 1.8.0 gpus 4
+retriever /health and /retrieve 200
+tool server /get_observation 200
+W&B run=noykyim7
+initial full validation metrics logged at step 0
+training step 1 metrics logged with bilevel/* metrics
+checkpoint_root_missing
+retrieval_audit_missing
+validation_dump=/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1/trajectory_dumps/bridge-search-r1-7b-formal200-nodef2-wandb-tsubame_8059932/validation/0.jsonl
+failure=ray.exceptions.OutOfMemoryError, Ray killed TaskRunner after node memory reached 717.31GB/755.03GB
+
+queued ablations:
+8061368 bridge_rag hqw
+8061369 bridge_rl hqw
+action=qhold 8061368 8061369
+reason=both inherit the same high-memory formal wrapper and would likely repeat the failure before mitigation
+```
+
+Follow-up, 2026-07-05 00:4x-00:56 JST:
+
+```text
+action=qdel 8061368 8061369 (owner decision; supersedes the earlier hold-until-mitigation note)
+queue_state=no jobs from this project remain in qstat
+incident_archive=exp_logs/bridge_search_r1/incident_20260703_formal_8059932_oom.md
+root_cause_summary=driver-side full FAISS index load + single autograd graph over all 7812
+  events' E5 encodes during the first formal-scale eta update (step 2) on the co-located head node
+secondary=23.1 min/step measured (200 steps ~= 77h >> 24h walltime); tool_calls mean 114s/traj
+  with workers_per_tool=8; PPO old-logq normalization mismatch confirmed material by step-1 metrics
+monitoring_policy=all future monitors run on the local workstation via ssh polling; no
+  login-node daemons (all three prior daemons died unnoticed)
+search_r1_baseline=concluded at global_step_120 (resume 8045291 ran full 24h segment, h_rt kill
+  expected); owner decision: reward saturates within ~100 steps, no further resume segments
+storage_policy=do not use /gs/fs (group file quota exceeded 5.80M/4.00M); stay on /gs/bs + /work
 ```
 
 Latest manual check, 2026-07-03 15:23 JST:
@@ -109,12 +162,17 @@ Current execution state:
 ```text
 smoke_verified=yes, job 8060037, qacct failed=0 exit_status=0
 formal_submitted=yes, job 8059932
-formal_started=no
-decoupled_rag_submitted=yes, job 8061368
-decoupled_rl_submitted=yes, job 8061369
+formal_started=yes
+formal_finished=yes
+formal_success=no
+formal_failure=Ray node memory OOM after initial full validation and step 1; no checkpoint
+decoupled_rag_submitted=yes, job 8061368, deleted 2026-07-05 before start
+decoupled_rl_submitted=yes, job 8061369, deleted 2026-07-05 before start
 rag_then_rl_submitted=no
 duplicate_formal_submitted=no
-next_action=wait for scheduler; when state becomes r, inspect startup gates below
+next_action=implement mitigations M1-M7 in incident_20260703_formal_8059932_oom.md with unit
+  tests, then a 3-step node_f=2 preflight that crosses the step-2 eta update, then resubmit
+  formal and ablations with fixed code
 ```
 
 ## First Gates When `8059932` Starts
@@ -242,7 +300,7 @@ Decoupled-RAG:
 
 ```text
 job_id=8061368
-state=queued
+state=held_queued
 scripts/tsubame/bridge_search_r1_nodef2_decoupled_rag200_wandb.sh
 run_name=bridge-search-r1-7b-decoupled-rag200-nodef2-wandb-tsubame_8061368
 log=/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_decoupled_rag200_nodef2_wandb.8061368.log
@@ -255,7 +313,7 @@ Decoupled-RL:
 
 ```text
 job_id=8061369
-state=queued
+state=held_queued
 scripts/tsubame/bridge_search_r1_nodef2_decoupled_rl200_wandb.sh
 run_name=bridge-search-r1-7b-decoupled-rl200-nodef2-wandb-tsubame_8061369
 log=/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_decoupled_rl200_nodef2_wandb.8061369.log
@@ -267,6 +325,8 @@ RETRIEVER_RL_CREDIT=selected
 Both reuse the formal wrapper and therefore inherit the paper-aligned
 Search-R1 7B training-side settings, full validation, W&B
 `team-sasya/bridge_search_r1`, and the same node_f=2 resource target.
+They must not be released with `qrls` until the formal memory failure has a
+mitigation plan.
 
 RAG-then-RL adaptation note:
 

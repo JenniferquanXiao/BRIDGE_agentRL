@@ -2684,3 +2684,106 @@ First monitor check:
 8061369 bridge_rl  qw
 decoupled logs/checkpoints/audits/validation dumps missing because jobs have not started
 ```
+
+## 2026-07-04 19:24 JST: Formal failed after step 1; ablations held
+
+Status check:
+
+```bash
+ssh tsubame 'date "+%F %T %Z"; qstat | awk "NR==1 || /8059932|8061368|8061369|bridge_200|bridge_rag|bridge_rl/"'
+ssh tsubame 'for j in 8059932 8061368 8061369; do echo === qacct $j ===; qacct -j $j 2>/dev/null | egrep "jobnumber|jobname|qname|hostname|qsub_time|start_time|end_time|failed|exit_status|ru_wallclock|maxvmem|maxrss|slots|submit_cmd" || echo no_qacct_yet; done'
+```
+
+Formal result:
+
+```text
+job_id=8059932
+jobname=bridge_200
+start_time=07/03/2026 16:55:41.349
+end_time=07/03/2026 20:23:49.584
+failed=0
+exit_status=1
+ru_wallclock=12488.235
+maxvmem=15.264T
+maxrss=774.863G
+wandb=https://wandb.ai/team-sasya/bridge_search_r1/runs/noykyim7
+```
+
+What worked:
+
+```text
+retriever faiss 1.8.0 gpus 4
+retriever /health and /retrieve 200
+tool server /get_observation 200
+W&B online run created
+initial full validation metrics logged at step 0
+training step 1 metrics logged, including bilevel/* metrics
+validation dump written:
+/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1/trajectory_dumps/bridge-search-r1-7b-formal200-nodef2-wandb-tsubame_8059932/validation/0.jsonl
+```
+
+Step 0 validation metrics included:
+
+```text
+val-core/searchR1_nq/reward/mean@1=0.21024930747922438
+val-core/searchR1_triviaqa/reward/mean@1=0.3847785733227261
+val-core/searchR1_popqa/reward/mean@1=0.2740590173126796
+val-core/searchR1_hotpotqa/reward/mean@1=0.11046590141796084
+val-core/searchR1_2wikimultihopqa/reward/mean@1=0.045165394402035625
+val-core/searchR1_musique/reward/mean@1=0.037236243276789406
+val-core/searchR1_bamboogle/reward/mean@1=0.216
+```
+
+Step 1 train metrics included:
+
+```text
+training/global_step=1
+bilevel/num_events=7812
+bilevel/event_row_frac=0.6771240234375
+bilevel/events_per_rollout_row=0.95361328125
+bilevel/eta_update_skipped=1
+bilevel/eta_update_interval=2
+perf/cpu_memory_used_gb=201.67853927612305
+timing_s/step=1387.3517284310074
+```
+
+Failure:
+
+```text
+ray.exceptions.OutOfMemoryError
+Memory on node 10.28.10.67 was 717.31GB / 755.03GB, exceeding Ray threshold 0.95.
+Ray killed TaskRunner.run / TaskRunner.__init actor with actual memory used 596.99GB.
+vLLM EngineCore then died as a downstream effect.
+No checkpoint was written because SAVE_FREQ=10 and the run failed before global_step_10.
+No retrieval audit was written because RETRIEVAL_AUDIT_FREQ=20 and the run failed before global_step_20.
+```
+
+Immediate mitigation:
+
+```bash
+ssh tsubame 'qhold 8061368 8061369'
+```
+
+Result:
+
+```text
+8061368 bridge_rag hqw
+8061369 bridge_rl  hqw
+```
+
+Rationale:
+
+- Decoupled-RAG and Decoupled-RL inherit the same node_f=2 formal wrapper and
+  therefore the same high-memory train batch / rollout path.
+- Letting them start before a mitigation would likely waste another node_f=2
+  allocation and fail similarly.
+- The hold is reversible with `qrls 8061368 8061369` after a reviewed
+  mitigation.
+
+Next technical question:
+
+- Determine a mitigation that preserves the paper/recipe comparison as much as
+  possible. Candidate directions to verify against Ray docs, VerlTool recipe,
+  and local implementation before changing code/config: reduce per-step CPU
+  retention, reduce validation/rollout memory pressure, or adjust Ray memory
+  monitor behavior only if safe on TSUBAME node_f memory.
