@@ -1,8 +1,8 @@
 #!/bin/bash
 #$ -cwd
-#$ -N bridge_nf2_pre1
+#$ -N bridge_nf2_pre3
 #$ -l node_f=2
-#$ -l h_rt=4:00:00
+#$ -l h_rt=2:30:00
 #$ -j y
 #$ -o /gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_nodef2_preflight1_wandb.$JOB_ID.log
 
@@ -14,19 +14,22 @@ export RAY_GPUS_PER_HOST=4
 export RAY_NUM_GPUS_PER_NODE=4
 export RAY_NUM_CPUS_PER_NODE="${RAY_NUM_CPUS_PER_NODE:-32}"
 
-export RUN_PROFILE="${RUN_PROFILE:-preflight-train1-nodef2-wandb}"
-export TOTAL_TRAINING_STEPS="${TOTAL_TRAINING_STEPS:-1}"
-export TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-128}"
+# 3 formal-scale steps so the step-2 eta update (the path that OOM-killed job
+# 8059932) is rehearsed with ~formal event counts; validation stays capped.
+export RUN_PROFILE="${RUN_PROFILE:-preflight-train3-nodef2-wandb}"
+export TOTAL_TRAINING_STEPS="${TOTAL_TRAINING_STEPS:-3}"
+export TRAIN_BATCH_SIZE="${TRAIN_BATCH_SIZE:-512}"
 export VAL_BATCH_SIZE="${VAL_BATCH_SIZE:-64}"
 export VAL_MAX_SAMPLES="${VAL_MAX_SAMPLES:-64}"
 export VAL_BEFORE_TRAIN="${VAL_BEFORE_TRAIN:-False}"
-export ROLLOUT_N="${ROLLOUT_N:-4}"
+export ROLLOUT_N="${ROLLOUT_N:-16}"
 export TOPK="${TOPK:-3}"
 export INTERNAL_TOPK_STAGE_STEPS="${INTERNAL_TOPK_STAGE_STEPS:-[100]}"
 export INTERNAL_TOPK_VALUES="${INTERNAL_TOPK_VALUES:-[10,20]}"
 export BILEVEL_RETRIEVER_FAISS_GPU="${BILEVEL_RETRIEVER_FAISS_GPU:-1}"
 export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.25}"
-export MAX_NUM_SEQS="${MAX_NUM_SEQS:-128}"
+export MAX_NUM_SEQS="${MAX_NUM_SEQS:-256}"
+export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-32}"
 export SAVE_FREQ="${SAVE_FREQ:-20}"
 export TEST_FREQ="${TEST_FREQ:--1}"
 export WANDB_MODE="${WANDB_MODE:-online}"
