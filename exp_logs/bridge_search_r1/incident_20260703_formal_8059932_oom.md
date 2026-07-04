@@ -129,7 +129,18 @@ Ablations must be resubmitted with the fixed code (their prior queue entries are
   faiss build lacks the flag (needs >= 1.11; training env has 1.14.3).
   Fallback if Lustre cold reads measure slow at preflight: copy the index to
   job-local `$T4TMPDIR` and mmap there (launcher path change only).
-- M4-M7 (minus deferred M2): pending review / not started.
+- **M7: IMPLEMENTED** (2026-07-05). Truncated behavior-policy log q is now renormalized
+  onto the kept candidate prefix (`old' = old[:k] - logsumexp(old[:k])`) at every use
+  site (posterior input, topk PPO old, selected old_top1, chunked variants). Properties:
+  exact no-op when the kept set already carries the full distribution (fixed-topk runs
+  and steps past the internal_topk switch are unaffected); posterior credit numerically
+  invariant (softmax shift-invariance, test-locked); only the PPO ratio changes — the
+  defining property "unchanged policy => ratio 1" is restored. New diagnostics
+  `bilevel/old_logq_renorm_offset_{mean,max}` expose the pre-fix inflation
+  (exp(offset) = the spurious ratio factor; expected ~0.3-0.5 for steps 1-100, 0 after).
+  7 new unit tests; chunked-equivalence tests now run with truncated old vectors;
+  full suite 53 passed.
+- M4 (retriever off head node), M5 (SAVE_FREQ), M6 (tool workers): pending; M2 deferred.
 
 ## 6. Actions taken & decisions (2026-07-04 ~ 07-05)
 

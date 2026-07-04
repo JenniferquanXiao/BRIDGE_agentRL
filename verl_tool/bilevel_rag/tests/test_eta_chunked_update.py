@@ -55,8 +55,10 @@ def make_events(with_old_logprobs: bool = True) -> list[BilevelEvent]:
     for query_idx, faiss_indices, n_golds, weight, advantage in specs:
         n_cands = len(faiss_indices)
         # Behavior-policy logprobs deliberately offset from the current encoder so
-        # that some PPO ratios land in the clipped regime.
-        old_logprobs = torch.log_softmax(torch.randn(n_cands, generator=generator) * 2.0, dim=0).tolist()
+        # that some PPO ratios land in the clipped regime; normalized over a larger
+        # candidate set and sliced, like truncate_bilevel_events output.
+        old_full = torch.log_softmax(torch.randn(n_cands + 4, generator=generator) * 2.0, dim=0)
+        old_logprobs = old_full[:n_cands].tolist()
         events.append(
             BilevelEvent(
                 event_id=f"traj{query_idx}:0",

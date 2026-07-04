@@ -507,6 +507,64 @@ class BilevelEtaManager:
             return float(event.old_logprobs[rank])
         return float(fallback.detach().cpu())
 
+    @staticmethod
+    def _renormalized_old_logqs(event: BilevelEvent) -> torch.Tensor | None:
+        """Behavior-policy log-probs conditioned on the kept candidate prefix.
+
+        The retriever server normalizes old_logprobs over its full internal
+        candidate set; after truncate_bilevel_events only a prefix survives, so
+        the kept values must be renormalized to a distribution over that prefix
+        for the PPO ratio to compare old and new policies on the same support.
+        Exact no-op when old_logprobs already sum to one over the kept
+        candidates. Returns None when old_logprobs do not cover the kept
+        candidates (the per-rank fallback then applies as before).
+        """
+        kept = len(event.faiss_indices)
+        if not event.old_logprobs or len(event.old_logprobs) < kept:
+            return None
+        old = torch.tensor(event.old_logprobs[:kept], dtype=torch.float32)
+        return old - torch.logsumexp(old, dim=0)
+
+    @classmethod
+    def _selected_old_logqs(
+        cls,
+        events: list[BilevelEvent],
+        per_event_logq: list[torch.Tensor],
+        device: torch.device,
+    ) -> torch.Tensor:
+        values = []
+        for event, log_q in zip(events, per_event_logq, strict=True):
+            renorm = cls._renormalized_old_logqs(event)
+            if renorm is not None:
+                values.append(float(renorm[event.selected_rank]))
+            else:
+                values.append(cls._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank]))
+        return torch.tensor(values, dtype=torch.float32, device=device)
+
+    @classmethod
+    def _renorm_offset_metrics(cls, events: list[BilevelEvent]) -> dict[str, float]:
+        """Diagnostics: how much probability mass truncation removed from old log q.
+
+        The offset equals log of the pre-fix PPO-ratio inflation factor; 0 means
+        the kept candidates already carried the full distribution.
+        """
+        offsets = []
+        for event in events:
+            renorm = cls._renormalized_old_logqs(event)
+            if renorm is None:
+                continue
+            old = torch.tensor(event.old_logprobs[: len(event.faiss_indices)], dtype=torch.float32)
+            offsets.append(float(-torch.logsumexp(old, dim=0)))
+        if not offsets:
+            return {
+                "bilevel/old_logq_renorm_offset_mean": 0.0,
+                "bilevel/old_logq_renorm_offset_max": 0.0,
+            }
+        return {
+            "bilevel/old_logq_renorm_offset_mean": float(sum(offsets) / len(offsets)),
+            "bilevel/old_logq_renorm_offset_max": float(max(offsets)),
+        }
+
     @classmethod
     def _flatten_event_old_logqs(
         cls,
@@ -516,8 +574,12 @@ class BilevelEtaManager:
     ) -> torch.Tensor:
         values = []
         for event, log_q in zip(events, per_event_logq, strict=True):
+            renorm = cls._renormalized_old_logqs(event)
             for rank in range(len(event.faiss_indices)):
-                old_value = cls._old_logprob_for_rank(event, rank, log_q[rank])
+                if renorm is not None:
+                    old_value = float(renorm[rank])
+                else:
+                    old_value = cls._old_logprob_for_rank(event, rank, log_q[rank])
                 for _gold in event.gold_answers:
                     values.append(old_value)
         return torch.tensor(values, dtype=torch.float32, device=device)
@@ -536,11 +598,15 @@ class BilevelEtaManager:
         advantages = []
         weights = []
         for event, log_q in zip(events, per_event_logq, strict=True):
+            renorm = cls._renormalized_old_logqs(event)
             for rank in range(len(event.faiss_indices)):
                 event_ids.append(event.event_id)
                 ranks.append(rank)
                 new_values.append(log_q[rank])
-                old_values.append(cls._old_logprob_for_rank(event, rank, log_q[rank]))
+                if renorm is not None:
+                    old_values.append(float(renorm[rank]))
+                else:
+                    old_values.append(cls._old_logprob_for_rank(event, rank, log_q[rank]))
                 advantages.append(event.advantage)
                 weights.append(event.weight)
         new_tensor = torch.stack(new_values) if new_values else torch.empty(0, device=device)
@@ -583,8 +649,9 @@ class BilevelEtaManager:
                     f"(event {event.event_id} has {len(event.old_logprobs)} old_logprobs "
                     f"for {len(event.faiss_indices)} candidates)"
                 )
+            renorm = BilevelEtaManager._renormalized_old_logqs(event)
             for rank in range(len(event.faiss_indices)):
-                old_value = float(event.old_logprobs[rank])
+                old_value = float(renorm[rank])
                 for _gold in event.gold_answers:
                     values.append(old_value)
         return torch.tensor(values, dtype=torch.float32, device=device)
@@ -707,14 +774,7 @@ class BilevelEtaManager:
                 new_top1 = torch.stack(
                     [log_q[event.selected_rank] for event, log_q in zip(chunk, logqs, strict=True)]
                 )
-                old_top1 = torch.tensor(
-                    [
-                        self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
-                        for event, log_q in zip(chunk, logqs, strict=True)
-                    ],
-                    dtype=torch.float32,
-                    device=self.device,
-                )
+                old_top1 = self._selected_old_logqs(chunk, logqs, self.device)
                 advantages = torch.tensor(
                     [event.advantage for event in chunk], dtype=torch.float32, device=self.device
                 )
@@ -772,6 +832,7 @@ class BilevelEtaManager:
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(posterior_metrics)
+        metrics.update(self._renorm_offset_metrics(events))
         return EtaUpdateResult(metrics=metrics)
 
     def _update_rl_only_chunked(
@@ -793,14 +854,7 @@ class BilevelEtaManager:
             new_top1 = torch.stack(
                 [log_q[event.selected_rank] for event, log_q in zip(chunk, logqs, strict=True)]
             )
-            old_top1 = torch.tensor(
-                [
-                    self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
-                    for event, log_q in zip(chunk, logqs, strict=True)
-                ],
-                dtype=torch.float32,
-                device=self.device,
-            )
+            old_top1 = self._selected_old_logqs(chunk, logqs, self.device)
             advantages = torch.tensor([event.advantage for event in chunk], dtype=torch.float32, device=self.device)
             chunk_weights = event_weights(chunk, device=self.device)
             chunk_loss = clipped_retriever_ppo_loss(
@@ -836,6 +890,7 @@ class BilevelEtaManager:
         }
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
+        metrics.update(self._renorm_offset_metrics(events))
         return EtaUpdateResult(metrics=metrics)
 
     def update(
@@ -897,14 +952,7 @@ class BilevelEtaManager:
             }
         else:
             new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
-            old_top1 = torch.tensor(
-                [
-                    self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
-                    for event, log_q in zip(events, logqs, strict=True)
-                ],
-                dtype=torch.float32,
-                device=self.device,
-            )
+            old_top1 = self._selected_old_logqs(events, logqs, self.device)
             advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
             retriever_rl_loss = clipped_retriever_ppo_loss(
                 new_logprob=new_top1,
@@ -959,6 +1007,7 @@ class BilevelEtaManager:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(normalization_metrics)
         metrics.update(posterior_metrics)
+        metrics.update(self._renorm_offset_metrics(events))
         return EtaUpdateResult(metrics=metrics)
 
     def update_rl_only(
@@ -978,14 +1027,7 @@ class BilevelEtaManager:
             return self._update_rl_only_chunked(events, global_step=global_step, is_last_step=is_last_step)
         logqs = self._event_logqs(events)
         new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
-        old_top1 = torch.tensor(
-            [
-                self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
-                for event, log_q in zip(events, logqs, strict=True)
-            ],
-            dtype=torch.float32,
-            device=self.device,
-        )
+        old_top1 = self._selected_old_logqs(events, logqs, self.device)
         advantages = torch.tensor([event.advantage for event in events], dtype=torch.float32, device=self.device)
         retriever_rl_loss = clipped_retriever_ppo_loss(
             new_logprob=new_top1,
@@ -1030,6 +1072,7 @@ class BilevelEtaManager:
         }
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
+        metrics.update(self._renorm_offset_metrics(events))
         return EtaUpdateResult(metrics=metrics)
 
     def save_runtime_and_maybe_checkpoint(self, *, global_step: int, is_last_step: bool = False) -> None:
