@@ -109,6 +109,18 @@ Validation plan: unit tests for M1 (chunked == single-graph grads) and M7; then 
 `bilevel/theta_likelihood_*`, `timing_s/bilevel_eta`, step wall time; only then formal resubmission.
 Ablations must be resubmitted with the fixed code (their prior queue entries are gone, see below).
 
+### Mitigation status (updated 2026-07-05)
+
+- **M1: IMPLEMENTED** (commit `8b4ca90`). `bilevel_rag.eta_update_chunk_size` (recipe env
+  `ETA_UPDATE_CHUNK_SIZE`, default 512; 0 = off). Exact-equivalence guaranteed by
+  chunk/global-denominator scaling; 6 new unit tests (elementwise grad match for
+  posterior_topk/selected/rl_only), full suite 42 passed. Not yet synced to TSUBAME.
+- **M2: DEFERRED (owner decision, 2026-07-05).** Unlike M1 (a pure engineering-equivalent
+  transform), M2 changes how much data each eta update consumes and therefore touches training
+  semantics. Held back for now; revisit only if M1+M3 leave memory/throughput insufficient at the
+  3-step preflight. Full explanation preserved in Appendix A.
+- M3-M7: pending review / not started.
+
 ## 6. Actions taken & decisions (2026-07-04 ~ 07-05)
 
 - 2026-07-04 19:24 JST: crash recorded in AGENT.md/current_status by prior session; `qhold` placed on
@@ -126,3 +138,50 @@ Ablations must be resubmitted with the fixed code (their prior queue entries are
   5.80 M / 4.00 M files, 1858/2000 GB); everything stays on `/gs/bs` + `/work`.
 - Cleanup opportunity (not yet done): 511 GB of smoke/preflight checkpoints under
   `checkpoints/bridge_search_r1/` are deletable once no longer needed.
+
+## Appendix A: M2（每次 η 更新的事件数上限）详细说明 — 已暂缓
+
+Owner 于 2026-07-05 决定暂缓 M2：M1 是纯工程等价变换（梯度逐元素不变），而 M2 改变了每次
+更新实际消费的数据量，属于训练语义层面的改动。以下解释保留供后续（如 M1+M3 之后 preflight
+仍然内存/吞吐不足时）重新评估。
+
+### η 更新一次的成本结构
+
+每次 η 更新（step <= 25 时每 2 步一次）的流水线：
+
+```
+7812 个事件
+  -> (1) θ 似然计算：事件 x 候选文档 x 标准答案 ~= 81,000 行，
+        每行都是一次 7B 模型 512-token 前向（GPU worker 上），为 L_RAG 提供
+        "哪篇文档垫底时 LLM 更容易生成出正确答案"的信号 —— η 更新中最贵的计算项
+  -> (2) E5 编码：7812 个查询过小编码器，算新检索概率（driver CPU 上）
+  -> (3) 算 loss、反向传播、更新 LoRA
+```
+
+M1 修的只是 (3) 的激活内存；(1) 的 81,000 次 7B 前向 M1 完全没有减少，它同时是
+"23 分钟/步"的帮凶之一，其载荷（8 万行文本）也占 driver 内存。
+
+### M2 的做法与统计依据
+
+在流水线入口（(1) 之前）按 `global_step` 为种子随机抽 N 个事件（提议 N=2048），本次更新只用
+它们，(1)(2)(3) 全部缩到约 1/4。统计安全性的三层理由：
+
+1. 原理：均匀随机子集的梯度是全量梯度的无偏估计（mini-batch SGD 的标准依据）；
+2. 常规性：θ（7B 模型）本身就是每步从 ~17 万训练问题中抽 512 个训练的，η 作为百万级
+   LoRA 一直在用"全量事件"反而是特例；
+3. 本项目数据高度冗余：每个问题被采样 16 次（rollout_n=16）导致查询高度相似，step 1 实测
+   78,120 个文档引用仅 44% 不重复，且 η 更新频繁，单次抽样噪声在连续更新间相互抵消。
+
+实现要点（若启用）：均匀抽样 + 保留事件原权重 = 无偏，无需补偿性重加权；种子绑定
+`global_step` 保证 resume 精确可复现；代码默认 0=关闭；新增 `bilevel/events_subsampled`、
+`bilevel/event_sample_frac` 观测指标。
+
+### 与 M1 的关系
+
+- M1：改"怎么算梯度" —— 同样数据、不爆内存、梯度精确等价（零语义代价）；
+- M2：改"用多少数据" —— 统计等价的随机子集换 ~4x 计算与内存缩减（引入可控梯度噪声，
+  被数据冗余与更新频率稀释）。
+
+M2 暂缓期间，θ 似然的计算量与载荷不变；若 preflight 显示 (1) 仍是瓶颈，优先考虑的替代
+手段是 M6（工具并发）与调低 η 更新频率（`ETA_UPDATE_INTERVALS`，同为语义改动需 owner 确认），
+或重新评估本项。
