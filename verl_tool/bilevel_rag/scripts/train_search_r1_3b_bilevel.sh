@@ -122,6 +122,7 @@ retrieval_audit_content_chars=${RETRIEVAL_AUDIT_CONTENT_CHARS:-2048}
 retrieval_audit_prefix_chars=${RETRIEVAL_AUDIT_PREFIX_CHARS:-1024}
 ray_tmpdir=${RAY_TMPDIR:-/ephemeral/quan/tmp/ray}
 retrieval_use_fp16=${BILEVEL_RETRIEVAL_USE_FP16:-false}
+doc_vector_mmap=${BILEVEL_DOC_VECTOR_MMAP:-true}
 theta_likelihood_micro_batch_size=${THETA_LIKELIHOOD_MICRO_BATCH_SIZE:-8}
 theta_likelihood_use_dynamic_bsz=${THETA_LIKELIHOOD_USE_DYNAMIC_BSZ:-true}
 theta_likelihood_sort_rows=${THETA_LIKELIHOOD_SORT_ROWS:-true}
@@ -382,6 +383,7 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   "+bilevel_rag.eta_update_intervals=${eta_update_intervals}" \
   +bilevel_rag.adapter_save_freq=${adapter_save_freq} \
   +bilevel_rag.retrieval_use_fp16=${retrieval_use_fp16} \
+  +bilevel_rag.doc_vector_mmap=${doc_vector_mmap} \
   +bilevel_rag.theta_likelihood_micro_batch_size=${theta_likelihood_micro_batch_size} \
   +bilevel_rag.theta_likelihood_use_dynamic_bsz=${theta_likelihood_use_dynamic_bsz} \
   +bilevel_rag.theta_likelihood_sort_rows=${theta_likelihood_sort_rows} \

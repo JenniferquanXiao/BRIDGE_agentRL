@@ -119,7 +119,17 @@ Ablations must be resubmitted with the fixed code (their prior queue entries are
   transform), M2 changes how much data each eta update consumes and therefore touches training
   semantics. Held back for now; revisit only if M1+M3 leave memory/throughput insufficient at the
   3-step preflight. Full explanation preserved in Appendix A.
-- M3-M7: pending review / not started.
+- **M3: IMPLEMENTED** (2026-07-05). `bilevel_rag.doc_vector_mmap` (recipe env
+  `BILEVEL_DOC_VECTOR_MMAP`, recipe default true; code default false). Uses
+  `faiss.IO_FLAG_MMAP_IFC`, NOT the legacy `IO_FLAG_MMAP` — empirically measured on
+  faiss 1.14.3 with a 614 MB IndexFlatIP: legacy flag silently full-loads
+  (open +587 MB RSS), `IO_FLAG_MMAP_IFC` opens at +1 MB with bytewise-identical
+  reconstruct; touched pages are clean file-backed (OS-evictable). Removes the
+  ~32 GB rigid driver residency of the e5_Flat.index copy. Fails loudly if the
+  faiss build lacks the flag (needs >= 1.11; training env has 1.14.3).
+  Fallback if Lustre cold reads measure slow at preflight: copy the index to
+  job-local `$T4TMPDIR` and mmap there (launcher path change only).
+- M4-M7 (minus deferred M2): pending review / not started.
 
 ## 6. Actions taken & decisions (2026-07-04 ~ 07-05)
 

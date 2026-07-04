@@ -15,13 +15,25 @@ import torch.nn.functional as F
 
 
 class FaissDocVectorStore:
-    def __init__(self, index_path: str):
+    def __init__(self, index_path: str, *, use_mmap: bool = False):
         self.index_path = str(index_path)
+        self.use_mmap = bool(use_mmap)
         if faiss is None:
             raise RuntimeError("faiss is required for bilevel eta document vector reconstruction")
         if not Path(index_path).exists():
             raise FileNotFoundError(f"FAISS index not found: {index_path}")
-        self.index = faiss.read_index(self.index_path)
+        if self.use_mmap:
+            # IO_FLAG_MMAP_IFC (faiss >= 1.11) memory-maps the flat storage so only
+            # reconstructed pages become resident; the legacy IO_FLAG_MMAP silently
+            # full-loads IndexFlat (measured on faiss 1.14.3: open cost +587MB vs +1MB).
+            if not hasattr(faiss, "IO_FLAG_MMAP_IFC"):
+                raise RuntimeError(
+                    "bilevel_rag.doc_vector_mmap=true requires faiss >= 1.11 with IO_FLAG_MMAP_IFC; "
+                    "upgrade faiss or set doc_vector_mmap=false"
+                )
+            self.index = faiss.read_index(self.index_path, faiss.IO_FLAG_MMAP_IFC)
+        else:
+            self.index = faiss.read_index(self.index_path)
 
     @lru_cache(maxsize=200_000)
     def _reconstruct_one(self, faiss_index: int) -> np.ndarray:
