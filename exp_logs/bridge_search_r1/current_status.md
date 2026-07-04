@@ -175,6 +175,22 @@ next_action=implement mitigations M1-M7 in incident_20260703_formal_8059932_oom.
   formal and ablations with fixed code
 ```
 
+Fix-verification preflight, submitted 2026-07-05 04:11 JST:
+
+```text
+job_id=8067139 bridge_nf2_pre3 (qw at submit)
+wrapper=scripts/tsubame/bridge_search_r1_nodef2_preflight1_wandb.sh
+profile=preflight-train3-nodef2-wandb, h_rt=2:30:00
+steps=3 at formal scale (TRAIN_BATCH_SIZE=512, ROLLOUT_N=16), VAL capped 64
+code=M1 chunked eta backward (ETA_UPDATE_CHUNK_SIZE=512) + M3 doc-vector mmap
+  (IO_FLAG_MMAP_IFC, remote faiss 1.14.3 verified) + M7 old-logq renormalization,
+  synced to TSUBAME with remote bash -n / py_compile passed
+acceptance_gates=step-2 perf/cpu_memory_used_gb peak; bilevel/eta_update_num_chunks>1;
+  bilevel/old_logq_renorm_offset_mean in ~0.3-0.5; timing_s/bilevel_eta; step wall time;
+  verl_tool/session_request_time and tool_call_success=1.0 under BILEVEL_TOOL_WORKERS=32
+monitoring=local workstation persistent poll (15 min, ssh qstat + log grep); no login-node daemon
+```
+
 ## First Gates When `8059932` Starts
 
 Check these in order:
