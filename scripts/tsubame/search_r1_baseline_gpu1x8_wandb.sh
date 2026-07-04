@@ -212,7 +212,7 @@ echo "PATH=$PATH"
 echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}"
 echo "PYTHONPATH=${PYTHONPATH:-}"
 nvidia-smi -L || true
-"$CONDA_ENVS_PATH/verltool/bin/ray" stop --force || true
+# No global 'ray stop': it matches every same-user Ray on this (possibly shared) host.
 exec "$CONDA_ENVS_PATH/verltool/bin/ray" start \
   --address="$head_ip:$ray_port" \
   --num-cpus="$ray_num_cpus" \
@@ -240,11 +240,16 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
   done
   for host in "${ordered_hosts[@]:-}"; do
+    # Session-scoped cleanup: Ray processes embed this job's RAY_TMPDIR in their
+    # cmdline; a global 'ray stop --force' would kill same-user Ray sessions from
+    # other projects co-scheduled on shared hosts.
     if [[ "$host" == "$current_host" ]]; then
-      "$CONDA_ENVS_PATH/verltool/bin/ray" stop --force >/dev/null 2>&1 || true
+      pkill -TERM -u "$USER" -f "$RAY_TMPDIR" >/dev/null 2>&1 || true
+      sleep 2
+      pkill -KILL -u "$USER" -f "$RAY_TMPDIR" >/dev/null 2>&1 || true
     else
       timeout 30 "$QRSH_BIN" -inherit -verbose -nostdin -noshell -V "$host" \
-        "$CONDA_ENVS_PATH/verltool/bin/ray" stop --force >/dev/null 2>&1 || true
+        bash -lc 'ray_tmpdir="$1"; pkill -TERM -u "$USER" -f "$ray_tmpdir" >/dev/null 2>&1 || true; sleep 2; pkill -KILL -u "$USER" -f "$ray_tmpdir" >/dev/null 2>&1 || true' bash "$RAY_TMPDIR" >/dev/null 2>&1 || true
     fi
   done
   if [[ -n "${ray_head_pid:-}" ]]; then
@@ -253,7 +258,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$CONDA_ENVS_PATH/verltool/bin/ray" stop --force || true
+# No global 'ray stop': it matches every same-user Ray on this (possibly shared) host.
 ray_head_log="$LOG_ROOT/search_r1_baseline/ray_head.${JOB_ID:-manual}.log"
 "$CONDA_ENVS_PATH/verltool/bin/ray" start \
   --head \

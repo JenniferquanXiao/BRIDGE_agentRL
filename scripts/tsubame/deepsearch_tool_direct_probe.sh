@@ -118,7 +118,10 @@ cleanup() {
   fi
   if [ "${RAY_STARTED:-0}" = "1" ]; then
     echo "Stopping prestarted Ray at ${RAY_ADDRESS:-}"
-    "$CONDA_ENVS_PATH/verltool/bin/ray" stop --force || true
+    # Session-scoped: only kills Ray whose cmdline embeds this job's RAY_TMPDIR.
+    pkill -TERM -u "$USER" -f "$RAY_TMPDIR" >/dev/null 2>&1 || true
+    sleep 2
+    pkill -KILL -u "$USER" -f "$RAY_TMPDIR" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -133,7 +136,7 @@ PY
 )"
   export RAY_ADDRESS="127.0.0.1:${RAY_PORT}"
   echo "Prestarting Ray at $RAY_ADDRESS"
-  "$CONDA_ENVS_PATH/verltool/bin/ray" stop --force || true
+  # No global 'ray stop': it matches every same-user Ray on this (possibly shared) host.
   "$CONDA_ENVS_PATH/verltool/bin/ray" start \
     --head \
     --node-ip-address=127.0.0.1 \

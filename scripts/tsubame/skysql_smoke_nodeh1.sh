@@ -73,7 +73,7 @@ git rev-parse HEAD 2>/dev/null || true
 conda activate "$CONDA_ENVS_PATH/verltool"
 export PYTHON_BIN="$CONDA_ENVS_PATH/verltool/bin/python"
 export PYTHONPATH="$REPO_ROOT/scripts/ray_hidepid_compat:$REPO_ROOT:${PYTHONPATH:-}"
-ray stop --force || true
+# No global 'ray stop': it matches every same-user Ray on this (possibly shared) host.
 
 export DATA_DIR="$DATA_ROOT/skysql"
 export MODEL_PATH="${MODEL_PATH:-$HF_HUB_CACHE/models--Qwen--Qwen2.5-Coder-7B-Instruct/snapshots/c03e6d358207e414f1eca0bb1891e29f1db0e242}"
