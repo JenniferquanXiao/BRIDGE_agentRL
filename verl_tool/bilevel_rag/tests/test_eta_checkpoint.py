@@ -35,6 +35,23 @@ def make_manager(weight=0.0):
     manager.posterior_temperature = 1.0
     manager.eta_update_stage_steps = ()
     manager.eta_update_intervals = (1,)
+    manager.internal_topk_stage_steps = ()
+    manager.internal_topk_values = (10,)
+    manager.eta_rl_weight_stage_steps = ()
+    manager.eta_rl_weight_values = (0.5,)
+    manager.q_temperature_stage_steps = ()
+    manager.q_temperature_values = (1.0,)
+    manager.posterior_temperature_stage_steps = ()
+    manager.posterior_temperature_values = (1.0,)
+    manager.eta_loss_normalization = "none"
+    manager.eta_loss_norm_ema_beta = 0.95
+    manager.eta_loss_norm_eps = 1e-8
+    manager.eta_loss_norm_clip = 100.0
+    manager._eta_loss_norm_ema = {"rl": None, "rag": None}
+    manager.eta_update_chunk_size = 0
+    manager.eta_query_batch_size = 256
+    manager.post_update_eta_metrics = True
+    manager.post_update_eta_metric_max_events = 0
     return manager
 
 

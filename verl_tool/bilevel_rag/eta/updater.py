@@ -77,6 +77,14 @@ class BilevelEtaManager:
         if self.eta_loss_norm_clip < 0.0:
             raise ValueError("bilevel_rag.eta_loss_norm_clip must be non-negative")
         self._eta_loss_norm_ema: dict[str, float | None] = {"rl": None, "rag": None}
+        self.eta_update_chunk_size = int(bilevel_cfg.get("eta_update_chunk_size", 0))
+        if self.eta_update_chunk_size < 0:
+            raise ValueError("bilevel_rag.eta_update_chunk_size must be non-negative")
+        if self.eta_update_chunk_size > 0 and self.eta_loss_normalization != "none":
+            raise ValueError(
+                "bilevel_rag.eta_update_chunk_size > 0 requires eta_loss_normalization=none; "
+                "grad_norm scaling needs the full-batch loss graph"
+            )
         self.retriever_rl_credit = str(bilevel_cfg.get("retriever_rl_credit", "selected"))
         if self.retriever_rl_credit not in {"selected", "posterior_topk"}:
             raise ValueError("bilevel_rag.retriever_rl_credit must be one of: selected, posterior_topk")
@@ -398,6 +406,7 @@ class BilevelEtaManager:
             "eta_update_intervals": list(self.eta_update_intervals),
             "q_temperature": self.q_temperature,
             "eta_query_batch_size": self.eta_query_batch_size,
+            "eta_update_chunk_size": self.eta_update_chunk_size,
             "post_update_eta_metrics": self.post_update_eta_metrics,
             "post_update_eta_metric_max_events": self.post_update_eta_metric_max_events,
         }
@@ -546,6 +555,286 @@ class BilevelEtaManager:
         weight_by_id = {event.event_id: event.weight for event in events}
         return torch.tensor([weight_by_id[event_id] for event_id in sorted(weight_by_id.keys())], dtype=torch.float32, device=device)
 
+    @staticmethod
+    def _chunk_events(events: list[BilevelEvent], chunk_size: int) -> list[list[BilevelEvent]]:
+        return [events[start : start + chunk_size] for start in range(0, len(events), chunk_size)]
+
+    @staticmethod
+    def _flatten_event_row_keys(events: list[BilevelEvent]) -> tuple[list[str], list[int]]:
+        event_ids = []
+        ranks = []
+        for event in events:
+            for rank in range(len(event.faiss_indices)):
+                for _gold in event.gold_answers:
+                    event_ids.append(event.event_id)
+                    ranks.append(rank)
+        return event_ids, ranks
+
+    @staticmethod
+    def _flatten_event_old_logqs_strict(events: list[BilevelEvent], device: torch.device) -> torch.Tensor:
+        values = []
+        for event in events:
+            if not event.old_logprobs or len(event.old_logprobs) < len(event.faiss_indices):
+                raise ValueError(
+                    "chunked eta update requires old_logprobs for every candidate "
+                    f"(event {event.event_id} has {len(event.old_logprobs)} old_logprobs "
+                    f"for {len(event.faiss_indices)} candidates)"
+                )
+            for rank in range(len(event.faiss_indices)):
+                old_value = float(event.old_logprobs[rank])
+                for _gold in event.gold_answers:
+                    values.append(old_value)
+        return torch.tensor(values, dtype=torch.float32, device=device)
+
+    def _post_update_top1_logq(self, events: list[BilevelEvent]) -> float | None:
+        if not self.post_update_eta_metrics:
+            return None
+        metric_events = events
+        if self.post_update_eta_metric_max_events > 0:
+            metric_events = events[: self.post_update_eta_metric_max_events]
+        with torch.no_grad():
+            post_logqs = self._event_logqs(metric_events)
+            top1_logqs = torch.stack(
+                [log_q[event.selected_rank] for event, log_q in zip(metric_events, post_logqs, strict=True)]
+            )
+            return float(top1_logqs.mean().detach().cpu())
+
+    def _update_chunked(
+        self,
+        events: list[BilevelEvent],
+        theta_logp_rows: torch.Tensor,
+        *,
+        global_step: int,
+        is_last_step: bool,
+    ) -> EtaUpdateResult:
+        """Gradient-accumulated variant of the single-graph update in :meth:`update`.
+
+        Every loss here has the form (weighted sum over rows) / (weight sum), where the
+        denominator does not depend on eta. Each chunk therefore contributes
+        ``chunk_loss * (chunk_denominator / global_denominator)`` and the accumulated
+        gradients equal the single-graph gradients exactly, while only one chunk's
+        encoder activations are alive at a time. Callers must run
+        ``apply_scheduled_values`` first and pass detached ``theta_logp_rows``.
+        """
+        if self.eta_loss_normalization != "none":
+            raise ValueError("chunked eta update requires eta_loss_normalization=none")
+        chunks = self._chunk_events(events, int(self.eta_update_chunk_size))
+
+        # Theta rows follow build_likelihood_rows ordering: per event,
+        # len(faiss_indices) * len(gold_answers) rows.
+        row_counts = [len(event.faiss_indices) * len(event.gold_answers) for event in events]
+        if theta_logp_rows.numel() != sum(row_counts):
+            raise ValueError(
+                f"theta_logp_rows has {theta_logp_rows.numel()} rows, expected {sum(row_counts)}"
+            )
+        cand_counts = [len(event.faiss_indices) for event in events]
+
+        rag_weight_total = self._rag_weights(events, self.device).sum().clamp_min(1e-8)
+        use_posterior = self.retriever_rl_credit == "posterior_topk"
+        posterior_all = None
+        if use_posterior:
+            # The posterior credit depends only on detached inputs (behavior-policy
+            # old log q and theta likelihoods), so it is computed once globally;
+            # per-event softmax makes the chunk slices identical to a global pass.
+            all_event_ids, all_ranks = self._flatten_event_row_keys(events)
+            old_rows_all = self._flatten_event_old_logqs_strict(events, self.device)
+            posterior_all = rag_posterior_from_logps(
+                event_ids=all_event_ids,
+                candidate_ranks=all_ranks,
+                log_q=old_rows_all,
+                logp_y=theta_logp_rows,
+                temperature=self.posterior_temperature,
+            )
+            cand_weights_all = torch.tensor(
+                [event.weight for event in events for _ in range(len(event.faiss_indices))],
+                dtype=torch.float32,
+                device=self.device,
+            )
+            rl_denom_total = (posterior_all.posterior.detach() * cand_weights_all).sum().clamp_min(1e-8)
+        else:
+            rl_denom_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
+
+        self.eta_optim.zero_grad()
+        rag_loss_total = 0.0
+        rl_loss_total = 0.0
+        eta_loss_total = 0.0
+        row_offset = 0
+        cand_offset = 0
+        event_offset = 0
+        for chunk in chunks:
+            chunk_rows = sum(row_counts[event_offset : event_offset + len(chunk)])
+            chunk_cands = sum(cand_counts[event_offset : event_offset + len(chunk)])
+            theta_rows_chunk = theta_logp_rows[row_offset : row_offset + chunk_rows]
+
+            logqs = self._event_logqs(chunk)
+            event_ids, ranks, logq_rows = self._flatten_event_logqs(logqs, chunk)
+            chunk_rag_weights = self._rag_weights(chunk, self.device)
+            rag_out = rag_loss_from_logps(
+                event_ids=event_ids,
+                candidate_ranks=ranks,
+                log_q=logq_rows,
+                logp_y=theta_rows_chunk,
+                weights=chunk_rag_weights,
+            )
+            rag_factor = float(chunk_rag_weights.sum().clamp_min(1e-8) / rag_weight_total)
+
+            if use_posterior:
+                (
+                    candidate_event_ids,
+                    candidate_ranks_chunk,
+                    candidate_new_logq,
+                    candidate_old_logq,
+                    candidate_advantages,
+                    candidate_weights,
+                ) = self._flatten_event_candidates(logqs, chunk, self.device)
+                posterior_slice = posterior_all.posterior[cand_offset : cand_offset + chunk_cands]
+                slice_event_ids = posterior_all.event_ids[cand_offset : cand_offset + chunk_cands]
+                slice_ranks = posterior_all.candidate_ranks[cand_offset : cand_offset + chunk_cands]
+                if slice_event_ids != candidate_event_ids or slice_ranks != candidate_ranks_chunk:
+                    raise ValueError("posterior candidate ordering does not match eta candidate ordering")
+                chunk_rl_loss = clipped_retriever_ppo_topk_loss(
+                    new_logprob=candidate_new_logq,
+                    old_logprob=candidate_old_logq,
+                    advantage=candidate_advantages,
+                    credit=posterior_slice,
+                    weights=candidate_weights,
+                )
+                chunk_rl_denom = (posterior_slice.detach() * candidate_weights).sum().clamp_min(1e-8)
+            else:
+                new_top1 = torch.stack(
+                    [log_q[event.selected_rank] for event, log_q in zip(chunk, logqs, strict=True)]
+                )
+                old_top1 = torch.tensor(
+                    [
+                        self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
+                        for event, log_q in zip(chunk, logqs, strict=True)
+                    ],
+                    dtype=torch.float32,
+                    device=self.device,
+                )
+                advantages = torch.tensor(
+                    [event.advantage for event in chunk], dtype=torch.float32, device=self.device
+                )
+                chunk_weights = event_weights(chunk, device=self.device)
+                chunk_rl_loss = clipped_retriever_ppo_loss(
+                    new_logprob=new_top1,
+                    old_logprob=old_top1,
+                    advantage=advantages,
+                    weights=chunk_weights,
+                )
+                chunk_rl_denom = chunk_weights.sum().clamp_min(1e-8)
+            rl_factor = float(chunk_rl_denom / rl_denom_total)
+
+            chunk_loss = weighted_eta_loss(
+                rl_loss=rl_factor * chunk_rl_loss,
+                rag_loss=rag_factor * rag_out.loss,
+                eta_rl_weight=self.eta_rl_weight,
+            )
+            chunk_loss.backward()
+            rag_loss_total += rag_factor * float(rag_out.loss.detach().cpu())
+            rl_loss_total += rl_factor * float(chunk_rl_loss.detach().cpu())
+            eta_loss_total += float(chunk_loss.detach().cpu())
+
+            row_offset += chunk_rows
+            cand_offset += chunk_cands
+            event_offset += len(chunk)
+
+        self.eta_optim.step()
+
+        posterior_metrics: dict[str, float] = {}
+        if use_posterior and posterior_all.per_event_entropy.numel():
+            posterior_metrics = {
+                "bilevel/posterior_entropy_mean": float(posterior_all.per_event_entropy.mean().detach().cpu()),
+                "bilevel/posterior_rank0_mean": float(posterior_all.per_event_rank0.mean().detach().cpu()),
+                "bilevel/posterior_max_mean": float(posterior_all.per_event_max.mean().detach().cpu()),
+            }
+
+        top1_logq_mean = self._post_update_top1_logq(events)
+        self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
+        metrics = {
+            "bilevel/num_events": float(len(events)),
+            "bilevel/eta_update_skipped": 0.0,
+            "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/internal_topk": float(self.internal_topk_at(global_step)),
+            "bilevel/q_temperature": float(self.q_temperature),
+            "bilevel/eta_marginal_loss": rag_loss_total,
+            "bilevel/eta_rl_loss": rl_loss_total,
+            "bilevel/eta_loss": eta_loss_total,
+            "bilevel/eta_rl_weight": float(self.eta_rl_weight),
+            "bilevel/eta_rl_credit_posterior_topk": float(use_posterior),
+            "bilevel/posterior_temperature": float(self.posterior_temperature),
+            "bilevel/post_update_eta_metrics": float(self.post_update_eta_metrics),
+            "bilevel/eta_update_num_chunks": float(len(chunks)),
+        }
+        if top1_logq_mean is not None:
+            metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
+        metrics.update(posterior_metrics)
+        return EtaUpdateResult(metrics=metrics)
+
+    def _update_rl_only_chunked(
+        self,
+        events: list[BilevelEvent],
+        *,
+        global_step: int,
+        is_last_step: bool,
+    ) -> EtaUpdateResult:
+        """Gradient-accumulated variant of :meth:`update_rl_only`; same equivalence
+        argument as :meth:`_update_chunked`."""
+        chunks = self._chunk_events(events, int(self.eta_update_chunk_size))
+        weight_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
+
+        self.eta_optim.zero_grad()
+        rl_loss_total = 0.0
+        for chunk in chunks:
+            logqs = self._event_logqs(chunk)
+            new_top1 = torch.stack(
+                [log_q[event.selected_rank] for event, log_q in zip(chunk, logqs, strict=True)]
+            )
+            old_top1 = torch.tensor(
+                [
+                    self._old_logprob_for_rank(event, event.selected_rank, log_q[event.selected_rank])
+                    for event, log_q in zip(chunk, logqs, strict=True)
+                ],
+                dtype=torch.float32,
+                device=self.device,
+            )
+            advantages = torch.tensor([event.advantage for event in chunk], dtype=torch.float32, device=self.device)
+            chunk_weights = event_weights(chunk, device=self.device)
+            chunk_loss = clipped_retriever_ppo_loss(
+                new_logprob=new_top1,
+                old_logprob=old_top1,
+                advantage=advantages,
+                weights=chunk_weights,
+            )
+            factor = float(chunk_weights.sum().clamp_min(1e-8) / weight_total)
+            (factor * chunk_loss).backward()
+            rl_loss_total += factor * float(chunk_loss.detach().cpu())
+        self.eta_optim.step()
+
+        top1_logq_mean = self._post_update_top1_logq(events)
+        self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
+        metrics = {
+            "bilevel/num_events": float(len(events)),
+            "bilevel/eta_update_skipped": 0.0,
+            "bilevel/eta_update_interval": float(self.eta_update_interval(global_step)),
+            "bilevel/internal_topk": float(self.internal_topk_at(global_step)),
+            "bilevel/q_temperature": float(self.q_temperature),
+            "bilevel/eta_rl_only": 1.0,
+            "bilevel/theta_likelihood_skipped": 1.0,
+            "bilevel/theta_likelihood_rows": 0.0,
+            "bilevel/eta_marginal_loss": 0.0,
+            "bilevel/eta_rl_loss": rl_loss_total,
+            "bilevel/eta_loss": rl_loss_total,
+            "bilevel/eta_rl_weight": float(self.eta_rl_weight),
+            "bilevel/eta_rl_credit_posterior_topk": 0.0,
+            "bilevel/posterior_temperature": float(self.posterior_temperature),
+            "bilevel/post_update_eta_metrics": float(self.post_update_eta_metrics),
+            "bilevel/eta_update_num_chunks": float(len(chunks)),
+        }
+        if top1_logq_mean is not None:
+            metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
+        return EtaUpdateResult(metrics=metrics)
+
     def update(
         self,
         events: list[BilevelEvent],
@@ -559,6 +848,8 @@ class BilevelEtaManager:
 
         self.apply_scheduled_values(global_step)
         theta_logp_rows = theta_logp_rows.to(self.device).detach().float()
+        if self.eta_update_chunk_size > 0 and len(events) > self.eta_update_chunk_size:
+            return self._update_chunked(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
         logqs = self._event_logqs(events)
         event_ids, ranks, logq_rows = self._flatten_event_logqs(logqs, events)
         rag_loss = rag_loss_from_logps(
@@ -680,6 +971,8 @@ class BilevelEtaManager:
         if not events:
             return EtaUpdateResult(metrics={"bilevel/num_events": 0.0})
 
+        if self.eta_update_chunk_size > 0 and len(events) > self.eta_update_chunk_size:
+            return self._update_rl_only_chunked(events, global_step=global_step, is_last_step=is_last_step)
         logqs = self._event_logqs(events)
         new_top1 = torch.stack([log_q[event.selected_rank] for event, log_q in zip(events, logqs, strict=True)])
         old_top1 = torch.tensor(

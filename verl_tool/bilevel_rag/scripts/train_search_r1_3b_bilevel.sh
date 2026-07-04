@@ -127,6 +127,7 @@ theta_likelihood_max_token_len_per_gpu=${THETA_LIKELIHOOD_MAX_TOKEN_LEN_PER_GPU:
 theta_likelihood_adaptive_bsz=${THETA_LIKELIHOOD_ADAPTIVE_BSZ:-false}
 max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-512}
 eta_query_batch_size=${ETA_QUERY_BATCH_SIZE:-256}
+eta_update_chunk_size=${ETA_UPDATE_CHUNK_SIZE:-512}
 post_update_eta_metrics=${POST_UPDATE_ETA_METRICS:-true}
 post_update_eta_metric_max_events=${POST_UPDATE_ETA_METRIC_MAX_EVENTS:-512}
 freeze_theta=${FREEZE_THETA:-false}
@@ -344,6 +345,7 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.theta_likelihood_adaptive_bsz=${theta_likelihood_adaptive_bsz} \
   +bilevel_rag.max_likelihood_length=${max_likelihood_length} \
   +bilevel_rag.eta_query_batch_size=${eta_query_batch_size} \
+  +bilevel_rag.eta_update_chunk_size=${eta_update_chunk_size} \
   +bilevel_rag.post_update_eta_metrics=${post_update_eta_metrics} \
   +bilevel_rag.post_update_eta_metric_max_events=${post_update_eta_metric_max_events} \
   "$@"
