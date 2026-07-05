@@ -31,8 +31,23 @@ class BilevelSearchRetrievalTool:
         self.num_workers = num_workers
         self.retriever_url = os.getenv("BILEVEL_RETRIEVER_URL", os.getenv("RETRIEVER_URL", retriever_url))
         self.topk = int(os.getenv("BILEVEL_RETRIEVER_TOPK", os.getenv("RETRIEVER_TOPK", str(topk))))
-        internal_default = str(internal_topk if internal_topk is not None else self.topk)
-        self.internal_topk = int(os.getenv("INTERNAL_TOPK", os.getenv("BILEVEL_RETRIEVER_INTERNAL_TOPK", internal_default)))
+        # An explicit --internal_topk must win over the environment: the launcher
+        # exports INTERNAL_TOPK (the trainer-side schedule base, e.g. 10) into every
+        # child process, which used to silently override the recipe's
+        # --internal_topk max(INTERNAL_TOPK_VALUES) and pin the candidate pool.
+        internal_env = os.getenv("INTERNAL_TOPK", os.getenv("BILEVEL_RETRIEVER_INTERNAL_TOPK"))
+        if internal_topk is not None:
+            self.internal_topk = int(internal_topk)
+            if internal_env is not None and int(internal_env) != self.internal_topk:
+                logger.warning(
+                    "Ignoring INTERNAL_TOPK env (%s): explicit internal_topk argument (%s) takes precedence",
+                    internal_env,
+                    self.internal_topk,
+                )
+        elif internal_env is not None:
+            self.internal_topk = int(internal_env)
+        else:
+            self.internal_topk = self.topk
         if self.internal_topk < self.topk:
             raise ValueError(f"internal_topk must be >= topk, got internal_topk={self.internal_topk}, topk={self.topk}")
         self.env_cache: dict[str, dict[str, Any]] = {}
