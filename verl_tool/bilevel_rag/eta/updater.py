@@ -59,6 +59,13 @@ class BilevelEtaManager:
             if threads > 1:
                 torch.set_num_threads(threads)
             print(f"[bilevel_eta] cpu device: torch intra-op threads set to {threads}", flush=True)
+        else:
+            free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+            print(
+                f"[bilevel_eta] cuda device {torch.cuda.get_device_name(device)}: "
+                f"free {free_bytes / 2**30:.1f}GiB / total {total_bytes / 2**30:.1f}GiB",
+                flush=True,
+            )
         self.query_cfg = query_cfg
         initial_eta_adapter_path = self._optional_path(bilevel_cfg.get("initial_eta_adapter_path"))
         self.eta = E5QueryEncoder(query_cfg, adapter_path=initial_eta_adapter_path, trainable=True).to(device)
@@ -739,9 +746,13 @@ class BilevelEtaManager:
             rl_denom_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
 
         update_start = time.perf_counter()
+        mem_note = ""
+        if self.device.type == "cuda":
+            free_bytes, _ = torch.cuda.mem_get_info(self.device)
+            mem_note = f" gpu_free={free_bytes / 2**30:.1f}GiB"
         print(
             f"[bilevel_eta] chunked update start: events={len(events)} chunks={len(chunks)} "
-            f"chunk_size={self.eta_update_chunk_size}",
+            f"chunk_size={self.eta_update_chunk_size}{mem_note}",
             flush=True,
         )
         self.eta_optim.zero_grad()
