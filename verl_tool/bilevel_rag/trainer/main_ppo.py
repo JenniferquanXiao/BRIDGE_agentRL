@@ -27,7 +27,6 @@ from verl.experimental.dataset.sampler import AbstractSampler
 from verl.trainer.constants_ppo import get_ppo_ray_runtime_env
 # from verl.trainer.ppo.ray_trainer import RayPPOTrainer
 # from verl.trainer.ppo.reward import load_reward_manager
-from verl_tool.bilevel_rag.trainer.eta_gpu_env import bilevel_eta_gpu_env_vars
 from verl_tool.bilevel_rag.trainer.ray_trainer import BilevelRayPPOTrainer as RayPPOTrainer
 from verl_tool.trainer.ppo.reward import load_reward_manager
 from verl.trainer.ppo.utils import need_critic, need_reference_policy
@@ -70,8 +69,11 @@ def run_ppo(config) -> None:
         ray.init(**OmegaConf.to_container(ray_init_kwargs))
 
     # Create a remote instance of the TaskRunner class, and
-    # Execute the `run` method of the TaskRunner instance remotely and wait for it to complete
-    runner_runtime_env = {}
+    # Execute the `run` method of the TaskRunner instance remotely and wait for it to complete.
+    # NOTE: never inject GPU-visibility env vars into this actor's runtime env —
+    # runtime envs inherit to all descendant actors and clobber the training
+    # workers' GPU assignment (smoke 8069798). The eta GPU path uses a dedicated
+    # leaf actor instead (BilevelRayPPOTrainer._ensure_eta_actor).
     if (
         is_cuda_available
         and config.global_profiler.tool == "nsys"
@@ -84,13 +86,7 @@ def run_ppo(config) -> None:
         nsight_options = OmegaConf.to_container(
             config.global_profiler.global_tool_config.nsys.controller_nsight_options
         )
-        runner_runtime_env["nsight"] = nsight_options
-    eta_gpu_env_vars = bilevel_eta_gpu_env_vars()
-    if eta_gpu_env_vars is not None:
-        runner_runtime_env["env_vars"] = eta_gpu_env_vars
-        print(f"BILEVEL_ETA_GPU enabled: TaskRunner runtime env gets {eta_gpu_env_vars}", flush=True)
-    if runner_runtime_env:
-        runner = TaskRunner.options(runtime_env=runner_runtime_env).remote()
+        runner = TaskRunner.options(runtime_env={"nsight": nsight_options}).remote()
     else:
         runner = TaskRunner.remote()
     ray.get(runner.run.remote(config))

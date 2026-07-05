@@ -132,6 +132,8 @@ max_likelihood_length=${MAX_LIKELIHOOD_LENGTH:-512}
 eta_query_batch_size=${ETA_QUERY_BATCH_SIZE:-256}
 eta_update_chunk_size=${ETA_UPDATE_CHUNK_SIZE:-512}
 eta_cpu_threads=${ETA_CPU_THREADS:-0}
+eta_remote_actor=${ETA_REMOTE_ACTOR:-false}
+eta_actor_num_cpus=${ETA_ACTOR_NUM_CPUS:-4}
 post_update_eta_metrics=${POST_UPDATE_ETA_METRICS:-true}
 post_update_eta_metric_max_events=${POST_UPDATE_ETA_METRIC_MAX_EVENTS:-512}
 freeze_theta=${FREEZE_THETA:-false}
@@ -394,6 +396,8 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.eta_query_batch_size=${eta_query_batch_size} \
   +bilevel_rag.eta_update_chunk_size=${eta_update_chunk_size} \
   +bilevel_rag.eta_cpu_threads=${eta_cpu_threads} \
+  +bilevel_rag.eta_remote_actor=${eta_remote_actor} \
+  +bilevel_rag.eta_actor_num_cpus=${eta_actor_num_cpus} \
   +bilevel_rag.post_update_eta_metrics=${post_update_eta_metrics} \
   +bilevel_rag.post_update_eta_metric_max_events=${post_update_eta_metric_max_events} \
   "$@"

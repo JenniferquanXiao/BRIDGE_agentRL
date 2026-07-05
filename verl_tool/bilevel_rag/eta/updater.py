@@ -31,6 +31,32 @@ class EtaUpdateResult:
     metrics: dict[str, float]
 
 
+def post_retriever_reload(
+    reload_url: str,
+    *,
+    adapter_path: str | Path,
+    version: str,
+    q_temperature: float,
+    timeout: int = 60,
+) -> None:
+    """Tell the retriever server to hot-swap the eta adapter.
+
+    Shared by the in-driver manager and the trainer's remote-actor path: the
+    reload URL is head-node-local (127.0.0.1), so when the eta manager lives in
+    a remote actor the file save happens there but this POST stays on the driver.
+    """
+    response = requests.post(
+        reload_url,
+        json={
+            "adapter_path": str(adapter_path),
+            "version": version,
+            "q_temperature": float(q_temperature),
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+
+
 class BilevelEtaManager:
     """Single LoRA eta updater: lambda * retriever PG + (1-lambda) * RAG."""
 
@@ -1129,16 +1155,12 @@ class BilevelEtaManager:
         latest_path = self.runtime_dir / "eta_latest"
         self.eta.save_adapter(latest_path)
         if self.reload_url:
-            response = requests.post(
+            post_retriever_reload(
                 self.reload_url,
-                json={
-                    "adapter_path": str(latest_path),
-                    "version": f"global_step_{global_step}",
-                    "q_temperature": float(self.q_temperature),
-                },
-                timeout=60,
+                adapter_path=latest_path,
+                version=f"global_step_{global_step}",
+                q_temperature=float(self.q_temperature),
             )
-            response.raise_for_status()
 
         latest_json: dict[str, Any] = {"runtime_eta": str(latest_path), "global_step": global_step}
         if self.adapter_save_freq > 0 and (is_last_step or global_step % self.adapter_save_freq == 0):
@@ -1148,3 +1170,75 @@ class BilevelEtaManager:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         with open(self.runtime_dir / "latest.json", "w", encoding="utf-8") as f:
             json.dump(latest_json, f, indent=2)
+
+
+class EtaSchedule:
+    """Config-only view of the eta schedules: no model, index, or optimizer.
+
+    Used by the trainer when the eta manager lives in a remote actor
+    (bilevel_rag.eta_remote_actor), so per-step schedule queries stay local.
+    Parsing and accessors are shared with BilevelEtaManager so both views
+    resolve identical values from the same config.
+    """
+
+    def __init__(self, config: Any):
+        bilevel_cfg = config.get("bilevel_rag", {}) or {}
+        self.eta_rl_weight = float(bilevel_cfg.get("eta_rl_weight", 0.5))
+        if self.eta_rl_weight < 0.0 or self.eta_rl_weight > 1.0:
+            raise ValueError("bilevel_rag.eta_rl_weight must be in [0, 1]")
+        self.q_temperature = float(bilevel_cfg.get("q_temperature", 1.0))
+        self.retriever_rl_credit = str(bilevel_cfg.get("retriever_rl_credit", "selected"))
+        if self.retriever_rl_credit not in {"selected", "posterior_topk"}:
+            raise ValueError("bilevel_rag.retriever_rl_credit must be one of: selected, posterior_topk")
+        self.posterior_temperature = float(bilevel_cfg.get("posterior_temperature", 1.0))
+        if self.posterior_temperature <= 0.0:
+            raise ValueError("bilevel_rag.posterior_temperature must be positive")
+        self.eta_update_stage_steps, self.eta_update_intervals = BilevelEtaManager._parse_update_schedule(bilevel_cfg)
+        default_internal_topk = int(bilevel_cfg.get("internal_topk", 10))
+        self.internal_topk_stage_steps, self.internal_topk_values = BilevelEtaManager._parse_int_value_schedule(
+            bilevel_cfg,
+            stage_key="internal_topk_stage_steps",
+            values_key="internal_topk_values",
+            default_stage_steps=[150],
+            default_values=[default_internal_topk, 20],
+            positive=True,
+        )
+        self.eta_rl_weight_stage_steps, self.eta_rl_weight_values = BilevelEtaManager._parse_float_value_schedule(
+            bilevel_cfg,
+            stage_key="eta_rl_weight_stage_steps",
+            values_key="eta_rl_weight_values",
+            default_stage_steps=[150],
+            default_values=[self.eta_rl_weight, self.eta_rl_weight],
+            min_value=0.0,
+            max_value=1.0,
+        )
+        self.q_temperature_stage_steps, self.q_temperature_values = BilevelEtaManager._parse_float_value_schedule(
+            bilevel_cfg,
+            stage_key="q_temperature_stage_steps",
+            values_key="q_temperature_values",
+            default_stage_steps=[150],
+            default_values=[self.q_temperature, self.q_temperature],
+            min_value=0.0,
+            min_exclusive=True,
+        )
+        self.posterior_temperature_stage_steps, self.posterior_temperature_values = (
+            BilevelEtaManager._parse_float_value_schedule(
+                bilevel_cfg,
+                stage_key="posterior_temperature_stage_steps",
+                values_key="posterior_temperature_values",
+                default_stage_steps=[150],
+                default_values=[self.posterior_temperature, self.posterior_temperature],
+                min_value=0.0,
+                min_exclusive=True,
+            )
+        )
+
+    # Shared implementations: identical resolution semantics to the manager.
+    _scheduled_value = staticmethod(BilevelEtaManager._scheduled_value)
+    internal_topk_at = BilevelEtaManager.internal_topk_at
+    eta_rl_weight_at = BilevelEtaManager.eta_rl_weight_at
+    q_temperature_at = BilevelEtaManager.q_temperature_at
+    posterior_temperature_at = BilevelEtaManager.posterior_temperature_at
+    eta_update_interval = BilevelEtaManager.eta_update_interval
+    should_update = BilevelEtaManager.should_update
+    uses_theta_likelihood = BilevelEtaManager.uses_theta_likelihood

@@ -35,7 +35,9 @@ from verl.utils.tracking import Tracking
 from verl_tool.agent_loop import AgentLoopManager as _DefaultAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import AgentLoopManager as BilevelAgentLoopManager
 from verl_tool.bilevel_rag.agent_loop import VerlToolAgentLoop as _BilevelLoopRegistration
-from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+from verl_tool.bilevel_rag.eta.actor import BilevelEtaWorker
+from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager, EtaSchedule, post_retriever_reload
+from verl_tool.bilevel_rag.trainer.eta_gpu_env import bilevel_eta_gpu_env_vars
 from verl_tool.bilevel_rag.rag.events import (
     build_likelihood_rows,
     extract_bilevel_events,
@@ -64,6 +66,73 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         if not hasattr(self, "_bilevel_eta_manager"):
             self._bilevel_eta_manager = BilevelEtaManager(self.config)
         return self._bilevel_eta_manager
+
+    def _eta_remote_actor_enabled(self) -> bool:
+        return bool(self.config.get("bilevel_rag", {}).get("eta_remote_actor", False))
+
+    def _ensure_eta_schedule(self) -> EtaSchedule:
+        if not hasattr(self, "_bilevel_eta_schedule"):
+            self._bilevel_eta_schedule = EtaSchedule(self.config)
+        return self._bilevel_eta_schedule
+
+    def _ensure_eta_actor(self):
+        if getattr(self, "_bilevel_eta_actor", None) is None:
+            cfg = self.config.get("bilevel_rag", {})
+            options: dict = {"num_cpus": int(cfg.get("eta_actor_num_cpus", 4))}
+            env_vars = bilevel_eta_gpu_env_vars()
+            if env_vars is not None:
+                # Safe on a leaf actor only: runtime envs inherit to descendants,
+                # and this actor has none (see eta/actor.py and smoke 8069798).
+                options["runtime_env"] = {"env_vars": env_vars}
+                print(f"[bilevel_eta] eta actor runtime env: {env_vars}", flush=True)
+            config_container = OmegaConf.to_container(self.config, resolve=True)
+            self._bilevel_eta_actor = ray.remote(BilevelEtaWorker).options(**options).remote(config_container)
+            device = ray.get(self._bilevel_eta_actor.device.remote())
+            print(f"[bilevel_eta] remote eta actor ready on device={device}", flush=True)
+        return self._bilevel_eta_actor
+
+    def _notify_retriever_reload(self, global_step: int) -> None:
+        cfg = self.config.get("bilevel_rag", {})
+        reload_url = cfg.get("reload_url")
+        if not reload_url:
+            return
+        from pathlib import Path
+
+        runtime_dir = Path(str(cfg.get("runtime_dir", "/ephemeral/verl-tool/bilevel-rag/runtime")))
+        post_retriever_reload(
+            str(reload_url),
+            adapter_path=runtime_dir / "eta_latest",
+            version=f"global_step_{global_step}",
+            q_temperature=self._ensure_eta_schedule().q_temperature_at(global_step),
+        )
+
+    def _eta_update_dispatch(self, events, theta_logp_rows, global_step: int, is_last_step: bool, *, rl_only: bool) -> dict:
+        if not self._eta_remote_actor_enabled():
+            manager = self._ensure_eta_manager()
+            if rl_only:
+                return manager.update_rl_only(events, global_step=global_step, is_last_step=is_last_step).metrics
+            return manager.update(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step).metrics
+        if getattr(self, "_bilevel_eta_actor_failed", False):
+            return {"bilevel/eta_update_failed": 1.0, "bilevel/eta_update_skipped": 1.0}
+        try:
+            actor = self._ensure_eta_actor()
+            if rl_only:
+                metrics = ray.get(actor.update_rl_only.remote(events, global_step=global_step, is_last_step=is_last_step))
+            else:
+                metrics = ray.get(
+                    actor.update.remote(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
+                )
+            self._notify_retriever_reload(global_step)
+            return metrics
+        except Exception as exc:
+            # Degrade instead of dying: theta training continues, eta updates stop loudly.
+            print(
+                f"[bilevel_eta] remote eta update failed at step {global_step}; "
+                f"skipping all further eta updates: {exc}",
+                flush=True,
+            )
+            self._bilevel_eta_actor_failed = True
+            return {"bilevel/eta_update_failed": 1.0, "bilevel/eta_update_skipped": 1.0}
 
     def _bilevel_max_length(self) -> int:
         cfg = self.config.get("bilevel_rag", {})
@@ -167,17 +236,24 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
 
         cfg = self.config.get("bilevel_rag", {})
         eta_updates_disabled = bool(cfg.get("disable_eta_updates", False))
-        eta_manager = None if eta_updates_disabled else self._ensure_eta_manager()
-        if eta_manager is None:
+        # Schedule queries are local either way: EtaSchedule for the remote-actor
+        # mode (no model load in the driver), the manager itself otherwise.
+        if eta_updates_disabled:
+            eta_provider = None
+        elif self._eta_remote_actor_enabled():
+            eta_provider = self._ensure_eta_schedule()
+        else:
+            eta_provider = self._ensure_eta_manager()
+        if eta_provider is None:
             internal_topk = int(cfg.get("internal_topk", 10))
             eta_rl_weight = float(cfg.get("eta_rl_weight", 0.0))
             q_temperature = float(cfg.get("q_temperature", 1.0))
             posterior_temperature = float(cfg.get("posterior_temperature", 1.0))
         else:
-            internal_topk = eta_manager.internal_topk_at(global_step)
-            eta_rl_weight = eta_manager.eta_rl_weight_at(global_step)
-            q_temperature = eta_manager.q_temperature_at(global_step)
-            posterior_temperature = eta_manager.posterior_temperature_at(global_step)
+            internal_topk = eta_provider.internal_topk_at(global_step)
+            eta_rl_weight = eta_provider.eta_rl_weight_at(global_step)
+            q_temperature = eta_provider.q_temperature_at(global_step)
+            posterior_temperature = eta_provider.posterior_temperature_at(global_step)
         events = truncate_bilevel_events(raw_events, internal_topk)
         metrics = {
             "bilevel/internal_topk": float(internal_topk),
@@ -205,10 +281,10 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             })
             return metrics, batch
 
-        if eta_manager is None:
-            raise RuntimeError("eta manager missing while eta updates are enabled")
-        interval = eta_manager.eta_update_interval(global_step)
-        if not eta_manager.should_update(global_step):
+        if eta_provider is None:
+            raise RuntimeError("eta provider missing while eta updates are enabled")
+        interval = eta_provider.eta_update_interval(global_step)
+        if not eta_provider.should_update(global_step):
             metrics.update({
                 "bilevel/num_events": float(len(events)),
                 "bilevel/eta_update_skipped": 1.0,
@@ -216,15 +292,13 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             })
             return metrics, batch
 
-        if not eta_manager.uses_theta_likelihood(global_step):
-            result = eta_manager.update_rl_only(events, global_step=global_step, is_last_step=is_last_step)
-            metrics.update(result.metrics)
+        if not eta_provider.uses_theta_likelihood(global_step):
+            metrics.update(self._eta_update_dispatch(events, None, global_step, is_last_step, rl_only=True))
             return metrics, batch
 
         theta_logp_rows, theta_metrics = self._compute_theta_logp_rows(events)
         metrics.update(theta_metrics)
-        result = eta_manager.update(events, theta_logp_rows, global_step=global_step, is_last_step=is_last_step)
-        metrics.update(result.metrics)
+        metrics.update(self._eta_update_dispatch(events, theta_logp_rows, global_step, is_last_step, rl_only=False))
         return metrics, batch
 
 
@@ -250,9 +324,12 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         if self.global_steps <= 0:
             return
         global_step_dir = self._loaded_global_step_checkpoint_dir()
-        eta_manager = self._ensure_eta_manager()
+        remote = self._eta_remote_actor_enabled()
         try:
-            metadata = eta_manager.load_checkpoint(global_step_dir)
+            if remote:
+                metadata = ray.get(self._ensure_eta_actor().load_checkpoint.remote(global_step_dir))
+            else:
+                metadata = self._ensure_eta_manager().load_checkpoint(global_step_dir)
         except FileNotFoundError:
             if not bool(self.config.get("bilevel_rag", {}).get("allow_missing_eta_checkpoint", False)):
                 raise
@@ -265,7 +342,13 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             raise ValueError(
                 f"Bilevel eta checkpoint step {metadata['global_step']} does not match trainer step {self.global_steps}"
             )
-        eta_manager.save_runtime_and_maybe_checkpoint(global_step=self.global_steps, is_last_step=False)
+        if remote:
+            ray.get(self._ensure_eta_actor().save_runtime.remote(global_step=self.global_steps, is_last_step=False))
+            self._notify_retriever_reload(self.global_steps)
+        else:
+            self._ensure_eta_manager().save_runtime_and_maybe_checkpoint(
+                global_step=self.global_steps, is_last_step=False
+            )
         print(f"Loaded bilevel eta checkpoint from {os.path.join(global_step_dir, 'bilevel_eta')}")
 
     def _save_checkpoint(self):
@@ -313,9 +396,16 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         dataloader_local_path = os.path.join(local_global_step_folder, "data.pt")
         torch.save(self.train_dataloader.state_dict(), dataloader_local_path)
 
-        eta_root = self._ensure_eta_manager().save_checkpoint(
-            local_global_step_folder, global_step=self.global_steps
-        )
+        if self._eta_remote_actor_enabled():
+            eta_root = ray.get(
+                self._ensure_eta_actor().save_checkpoint.remote(
+                    local_global_step_folder, global_step=self.global_steps
+                )
+            )
+        else:
+            eta_root = self._ensure_eta_manager().save_checkpoint(
+                local_global_step_folder, global_step=self.global_steps
+            )
         print(f"bilevel_eta_checkpoint_folder: {eta_root}")
 
         latest_path = os.path.join(self._checkpoint_root_dir(), "latest_checkpointed_iteration.txt")
