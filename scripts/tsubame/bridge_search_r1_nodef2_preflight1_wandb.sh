@@ -31,8 +31,10 @@ export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.25}"
 export MAX_NUM_SEQS="${MAX_NUM_SEQS:-256}"
 # 32 workers measured worse than 8 (153.6s vs 114s mean tool call, 1.9% timeouts) in 8067139.
 export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-8}"
-# Eta update on GPU (Ray-unaccounted; exclusive nodes only). See eta_gpu_env.py.
-export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-1}"
+# BILEVEL_ETA_GPU=1 is BROKEN as-is: TaskRunner runtime_env inherits to child
+# actors and clobbers their GPU assignment (smoke 8069798). Keep 0 until the
+# dedicated eta-actor rework lands.
+export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-0}"
 export SAVE_FREQ="${SAVE_FREQ:-20}"
 export TEST_FREQ="${TEST_FREQ:--1}"
 export WANDB_MODE="${WANDB_MODE:-online}"
