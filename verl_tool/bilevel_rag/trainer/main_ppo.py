@@ -68,7 +68,11 @@ def run_ppo(config) -> None:
         ray.init(**OmegaConf.to_container(ray_init_kwargs))
 
     # Create a remote instance of the TaskRunner class, and
-    # Execute the `run` method of the TaskRunner instance remotely and wait for it to complete
+    # Execute the `run` method of the TaskRunner instance remotely and wait for it to complete.
+    # NOTE: never inject GPU-visibility env vars into this actor's runtime env —
+    # runtime envs inherit to all descendant actors and clobber the training
+    # workers' GPU assignment (smoke 8069798). The eta GPU path uses a dedicated
+    # leaf actor instead (BilevelRayPPOTrainer._ensure_eta_actor).
     if (
         is_cuda_available
         and config.global_profiler.tool == "nsys"
@@ -418,4 +422,3 @@ def create_rl_sampler(data_config, dataset):
 
 if __name__ == "__main__":
     main()
-
