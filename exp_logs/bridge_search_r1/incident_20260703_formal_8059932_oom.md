@@ -142,6 +142,43 @@ Ablations must be resubmitted with the fixed code (their prior queue entries are
   full suite 53 passed.
 - M4 (retriever off head node), M5 (SAVE_FREQ), M6 (tool workers): pending; M2 deferred.
 
+### Verification result (preflight 8069505, 2026-07-05): MEMORY FIXES PASS
+
+3 formal-scale steps (512x16, full-index GPU FAISS, node_f=2) completed cleanly:
+`failed=0 exit_status=0 ru_wallclock=6955s`, actor checkpoint + eta adapter saved,
+W&B run `bridge-search-r1-7b-preflight-train3-nodef2-wandb-tsubame_8069505`.
+
+- **M1+M3 VERIFIED at formal scale**: the step-2 eta update (7751 events, 16 chunks,
+  81,490 theta-likelihood rows) completed with driver memory flat at 207 GB
+  (crashed run: 597 GB and climbing at the same point). `eta_update_num_chunks=16`.
+- **Thread fix partially effective**: 32 intra-op threads -> 4-5x speedup; chunk loop
+  1019 s (~17 min; chunks 34-108 s, variance = co-tenant CPU contention), total
+  `timing_s/bilevel_eta` 1313 s. Workable but a heavy tax (~5 h per 24 h segment in
+  the every-2-steps phase); GPU-side eta (worker-RPC hosting) is the follow-up.
+- **M7 measured an exact-zero offset — which exposed a live config bug** (below).
+  The "1.3-1.6x ratio inflation" estimate in section 4.2 was WRONG in premise:
+  deployed runs never had the mismatch because candidates were already served at 10.
+- Tool-call latency: step-1 157.3 s / success 0.978 with 8 workers on 07-05 vs
+  114 s / 1.000 on 07-03 => environment-sensitive, worker count not the driver
+  (see tool_call_latency_analysis.md, corrected).
+
+### New finding: INTERNAL_TOPK env var silently overrides --internal_topk (live bug)
+
+`bridge_search_r1_gpu1x8_wandb.sh:485` invokes the recipe with `INTERNAL_TOPK=10`
+as an environment prefix, which every child process inherits; the bilevel tool
+(`tool_server/search_retrieval.py:35`) gives `os.getenv("INTERNAL_TOPK")` precedence
+over its `--internal_topk` CLI arg. Net effect: the retriever has been serving
+**10** candidates (normalized over 10) in every BRIDGE run, although the recipe
+computes and passes `--internal_topk 20 = max(INTERNAL_TOPK_VALUES)`. Consequences:
+the scheduled 10->20 switch at step 100 is silently inert; truncation was always a
+no-op; the M7-target mismatch never materialized (hence offset = 0). Evidence:
+`raw_candidates_per_raw_event=10.0` in every step-1 line; `old_logq_renorm_offset`
+exactly 0. Fix direction: make the explicit CLI arg win (env only as fallback);
+after the fix the server serves 20 from step 1, the trainer truncates to the
+scheduled 10 pre-step-100, and M7's renormalization becomes load-bearing exactly
+as designed (offset metric should read ~log(mass_20/mass_10) > 0). Decision on
+fixing vs pinning formal to fixed topk=10 is with the owner.
+
 ## 6. Actions taken & decisions (2026-07-04 ~ 07-05)
 
 - 2026-07-04 19:24 JST: crash recorded in AGENT.md/current_status by prior session; `qhold` placed on
