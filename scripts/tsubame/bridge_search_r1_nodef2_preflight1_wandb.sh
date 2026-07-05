@@ -2,7 +2,7 @@
 #$ -cwd
 #$ -N bridge_nf2_pre3
 #$ -l node_f=2
-#$ -l h_rt=2:30:00
+#$ -l h_rt=3:00:00
 #$ -j y
 #$ -o /gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_nodef2_preflight1_wandb.$JOB_ID.log
 
@@ -29,7 +29,8 @@ export INTERNAL_TOPK_VALUES="${INTERNAL_TOPK_VALUES:-[10,20]}"
 export BILEVEL_RETRIEVER_FAISS_GPU="${BILEVEL_RETRIEVER_FAISS_GPU:-1}"
 export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.25}"
 export MAX_NUM_SEQS="${MAX_NUM_SEQS:-256}"
-export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-32}"
+# 32 workers measured worse than 8 (153.6s vs 114s mean tool call, 1.9% timeouts) in 8067139.
+export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-8}"
 export SAVE_FREQ="${SAVE_FREQ:-20}"
 export TEST_FREQ="${TEST_FREQ:--1}"
 export WANDB_MODE="${WANDB_MODE:-online}"

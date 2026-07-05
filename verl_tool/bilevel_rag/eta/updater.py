@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +48,17 @@ class BilevelEtaManager:
         )
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
+        self.eta_cpu_threads = int(bilevel_cfg.get("eta_cpu_threads", 0))
+        if self.eta_cpu_threads < 0:
+            raise ValueError("bilevel_rag.eta_cpu_threads must be non-negative (0 = auto)")
+        if device.type == "cpu":
+            # The trainer driver is a Ray actor with num_cpus=1, so Ray pins
+            # OMP_NUM_THREADS=1 and torch runs the eta encoder single-threaded
+            # (preflight 8067139 measured ~1.2 busy cores and a 90+ min eta update).
+            threads = self.eta_cpu_threads or min(32, os.cpu_count() or 1)
+            if threads > 1:
+                torch.set_num_threads(threads)
+            print(f"[bilevel_eta] cpu device: torch intra-op threads set to {threads}", flush=True)
         self.query_cfg = query_cfg
         initial_eta_adapter_path = self._optional_path(bilevel_cfg.get("initial_eta_adapter_path"))
         self.eta = E5QueryEncoder(query_cfg, adapter_path=initial_eta_adapter_path, trainable=True).to(device)
@@ -410,6 +423,7 @@ class BilevelEtaManager:
             "q_temperature": self.q_temperature,
             "eta_query_batch_size": self.eta_query_batch_size,
             "eta_update_chunk_size": self.eta_update_chunk_size,
+            "eta_cpu_threads": self.eta_cpu_threads,
             "post_update_eta_metrics": self.post_update_eta_metrics,
             "post_update_eta_metric_max_events": self.post_update_eta_metric_max_events,
         }
@@ -724,6 +738,12 @@ class BilevelEtaManager:
         else:
             rl_denom_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
 
+        update_start = time.perf_counter()
+        print(
+            f"[bilevel_eta] chunked update start: events={len(events)} chunks={len(chunks)} "
+            f"chunk_size={self.eta_update_chunk_size}",
+            flush=True,
+        )
         self.eta_optim.zero_grad()
         rag_loss_total = 0.0
         rl_loss_total = 0.0
@@ -731,7 +751,8 @@ class BilevelEtaManager:
         row_offset = 0
         cand_offset = 0
         event_offset = 0
-        for chunk in chunks:
+        for chunk_idx, chunk in enumerate(chunks, start=1):
+            chunk_start = time.perf_counter()
             chunk_rows = sum(row_counts[event_offset : event_offset + len(chunk)])
             chunk_cands = sum(cand_counts[event_offset : event_offset + len(chunk)])
             theta_rows_chunk = theta_logp_rows[row_offset : row_offset + chunk_rows]
@@ -801,8 +822,14 @@ class BilevelEtaManager:
             row_offset += chunk_rows
             cand_offset += chunk_cands
             event_offset += len(chunk)
+            print(
+                f"[bilevel_eta] chunk {chunk_idx}/{len(chunks)} events={len(chunk)} "
+                f"took {time.perf_counter() - chunk_start:.1f}s",
+                flush=True,
+            )
 
         self.eta_optim.step()
+        print(f"[bilevel_eta] chunked update done in {time.perf_counter() - update_start:.1f}s", flush=True)
 
         posterior_metrics: dict[str, float] = {}
         if use_posterior and posterior_all.per_event_entropy.numel():
@@ -847,9 +874,15 @@ class BilevelEtaManager:
         chunks = self._chunk_events(events, int(self.eta_update_chunk_size))
         weight_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
 
+        update_start = time.perf_counter()
+        print(
+            f"[bilevel_eta] chunked rl-only update start: events={len(events)} chunks={len(chunks)}",
+            flush=True,
+        )
         self.eta_optim.zero_grad()
         rl_loss_total = 0.0
-        for chunk in chunks:
+        for chunk_idx, chunk in enumerate(chunks, start=1):
+            chunk_start = time.perf_counter()
             logqs = self._event_logqs(chunk)
             new_top1 = torch.stack(
                 [log_q[event.selected_rank] for event, log_q in zip(chunk, logqs, strict=True)]
@@ -866,7 +899,13 @@ class BilevelEtaManager:
             factor = float(chunk_weights.sum().clamp_min(1e-8) / weight_total)
             (factor * chunk_loss).backward()
             rl_loss_total += factor * float(chunk_loss.detach().cpu())
+            print(
+                f"[bilevel_eta] chunk {chunk_idx}/{len(chunks)} events={len(chunk)} "
+                f"took {time.perf_counter() - chunk_start:.1f}s",
+                flush=True,
+            )
         self.eta_optim.step()
+        print(f"[bilevel_eta] chunked rl-only update done in {time.perf_counter() - update_start:.1f}s", flush=True)
 
         top1_logq_mean = self._post_update_top1_logq(events)
         self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)

@@ -49,6 +49,7 @@ def make_manager(weight=0.0):
     manager.eta_loss_norm_clip = 100.0
     manager._eta_loss_norm_ema = {"rl": None, "rag": None}
     manager.eta_update_chunk_size = 0
+    manager.eta_cpu_threads = 0
     manager.eta_query_batch_size = 256
     manager.post_update_eta_metrics = True
     manager.post_update_eta_metric_max_events = 0
