@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +78,12 @@ def load_corpus(corpus_path: str):
 
 
 def load_docs(corpus, doc_idxs: list[int]) -> list[dict[str, Any]]:
-    return [corpus[int(idx)] for idx in doc_idxs]
+    if not doc_idxs:
+        return []
+    # One columnar gather instead of one Arrow random access per doc.
+    batch = corpus[[int(idx) for idx in doc_idxs]]
+    keys = list(batch.keys())
+    return [dict(zip(keys, values, strict=True)) for values in zip(*(batch[key] for key in keys), strict=True)]
 
 
 
@@ -186,25 +195,147 @@ class BilevelDenseRetriever:
                         scores=[score for _, score in valid],
                     )
                 )
-            del query_emb, batch_scores, batch_idxs
-            torch.cuda.empty_cache()
         return all_results
+
+
+class _PendingQuery:
+    __slots__ = ("queries", "topk", "future")
+
+    def __init__(self, queries: list[str], topk: int, future: asyncio.Future):
+        self.queries = queries
+        self.topk = topk
+        self.future = future
+
+
+class QueryBatcher:
+    """Coalesce concurrent /retrieve requests into batched retriever calls.
+
+    Requests arriving within ``window_ms`` of the first pending one are merged
+    (grouped by topk) into a single ``batch_search``. All retriever work runs
+    on one dedicated worker thread, so GPU access is serialized instead of
+    GIL-thrashed across the FastAPI threadpool. Per-query results are sliced
+    back to their originating requests, and ``log_softmax`` normalization stays
+    per-query inside ``_format_candidates``, so batching does not change any
+    returned value.
+    """
+
+    def __init__(self, retriever: "BilevelDenseRetriever", *, window_ms: float = 10.0, max_queries: int = 512):
+        self.retriever = retriever
+        self.window_s = max(float(window_ms), 0.0) / 1000.0
+        self.max_queries = max(1, int(max_queries))
+        self.queue: asyncio.Queue[_PendingQuery] = asyncio.Queue()
+        self.stats = {"queries": 0, "batches": 0, "max_batch_queries": 0}
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="retriever-batch")
+        self._task: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.get_running_loop().create_task(self._run())
+
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._task
+            self._task = None
+        self._executor.shutdown(wait=False)
+
+    async def submit(self, queries: list[str], topk: int) -> list[list[dict[str, Any]]]:
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        await self.queue.put(_PendingQuery(list(queries), int(topk), future))
+        return await future
+
+    async def run_serialized(self, fn):
+        """Run fn on the batch worker thread (e.g. adapter reloads), so it never
+        interleaves with an in-flight batch_search."""
+        return await asyncio.get_running_loop().run_in_executor(self._executor, fn)
+
+    async def _collect(self) -> list[_PendingQuery]:
+        first = await self.queue.get()
+        pending = [first]
+        total = len(first.queries)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.window_s
+        while total < self.max_queries:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                try:
+                    item = self.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            else:
+                try:
+                    item = await asyncio.wait_for(self.queue.get(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    break
+            pending.append(item)
+            total += len(item.queries)
+        return pending
+
+    async def _run(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            pending = await self._collect()
+            groups: dict[int, list[_PendingQuery]] = {}
+            for item in pending:
+                groups.setdefault(item.topk, []).append(item)
+            for topk, items in groups.items():
+                flat = [query for item in items for query in item.queries]
+                self.stats["queries"] += len(flat)
+                self.stats["batches"] += 1
+                self.stats["max_batch_queries"] = max(self.stats["max_batch_queries"], len(flat))
+                try:
+                    results = await loop.run_in_executor(
+                        self._executor, partial(self.retriever.batch_search, flat, num=topk)
+                    )
+                except Exception as exc:  # surface the failure to every waiting request
+                    for item in items:
+                        if not item.future.done():
+                            item.future.set_exception(exc)
+                    continue
+                offset = 0
+                for item in items:
+                    if not item.future.done():
+                        item.future.set_result(results[offset : offset + len(item.queries)])
+                    offset += len(item.queries)
+
+
+batcher: QueryBatcher | None = None
+batcher_settings: dict[str, float | int] = {"window_ms": 10.0, "max_queries": 512}
+_batcher_lock = asyncio.Lock()
+
+
+async def _ensure_batcher() -> QueryBatcher:
+    global batcher
+    if batcher is None:
+        async with _batcher_lock:
+            if batcher is None:
+                fresh = QueryBatcher(retriever, **batcher_settings)
+                await fresh.start()
+                batcher = fresh
+    return batcher
 
 
 @app.get("/health")
 def health():
-    return {
+    payload = {
         "status": "healthy",
         "adapter_version": retriever.adapter_version if retriever is not None else None,
     }
+    if batcher is not None:
+        payload["query_batcher"] = dict(batcher.stats)
+    return payload
 
 
 @app.post("/reload_adapter")
-def reload_adapter(request: ReloadAdapterRequest):
+async def reload_adapter(request: ReloadAdapterRequest):
     if retriever is None:
         raise HTTPException(status_code=503, detail="retriever not initialized")
+    active = await _ensure_batcher()
     try:
-        return retriever.reload_adapter(request.adapter_path, request.version, request.q_temperature)
+        return await active.run_serialized(
+            partial(retriever.reload_adapter, request.adapter_path, request.version, request.q_temperature)
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -212,11 +343,15 @@ def reload_adapter(request: ReloadAdapterRequest):
 
 
 @app.post("/retrieve")
-def retrieve_endpoint(request: QueryRequest):
+async def retrieve_endpoint(request: QueryRequest):
     if retriever is None:
         raise HTTPException(status_code=503, detail="retriever not initialized")
     topk = request.topk or retriever.topk
-    results = retriever.batch_search(query_list=request.queries, num=topk)
+    active = await _ensure_batcher()
+    try:
+        results = await active.submit(request.queries, topk)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     # Keep Search-R1-compatible "result" while always including enriched metadata.
     return {
         "result": results,
@@ -236,12 +371,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--faiss_gpu", action="store_true")
     parser.add_argument("--host", type=str, default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--batch_window_ms", type=float, default=10.0,
+                        help="How long to wait after the first pending query to coalesce more into one batch.")
+    parser.add_argument("--max_batch_queries", type=int, default=512,
+                        help="Stop coalescing once this many queries are pending in one batch.")
     return parser
 
 
 def main():
     global retriever, server_config
     args = build_arg_parser().parse_args()
+    batcher_settings["window_ms"] = args.batch_window_ms
+    batcher_settings["max_queries"] = args.max_batch_queries
     logging.basicConfig(level=logging.INFO)
     server_config = RetrievalConfig(
         index_path=args.index_path,
