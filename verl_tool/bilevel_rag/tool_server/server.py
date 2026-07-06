@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import uvicorn
@@ -27,11 +28,23 @@ class ActionRequest(BaseModel):
 
 
 class BilevelToolServer:
-    def __init__(self, *, workers_per_tool: int = 8, retriever_url: str, topk: int, internal_topk: int | None = None):
+    def __init__(
+        self,
+        *,
+        workers_per_tool: int = 8,
+        retriever_url: str,
+        topk: int,
+        internal_topk: int | None = None,
+        executor_threads: int = 256,
+    ):
         self.tool = BilevelSearchRetrievalTool(
             num_workers=workers_per_tool, retriever_url=retriever_url, topk=topk, internal_topk=internal_topk
         )
         self.start_time = time.time()
+        # Dedicated pool: asyncio's default executor caps at ~32 threads, which
+        # would bottleneck the batched retriever under ~1000 in-flight
+        # trajectories (each get_observation blocks a thread on the HTTP call).
+        self._executor = ThreadPoolExecutor(max_workers=max(1, executor_threads), thread_name_prefix="tool-dispatch")
         self.app = FastAPI(title="Bilevel RAG Tool Server")
         self._setup_routes()
 
@@ -50,7 +63,7 @@ class BilevelToolServer:
                     extra["is_last_step"] = is_last
             start = time.time()
             observations, dones, valids = await asyncio.get_event_loop().run_in_executor(
-                None,
+                self._executor,
                 self.tool.get_observations,
                 request.trajectory_ids,
                 request.actions,
@@ -77,6 +90,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retriever_url", type=str, default="http://127.0.0.1:8000/retrieve")
     parser.add_argument("--topk", type=int, default=3)
     parser.add_argument("--internal_topk", type=int, default=None)
+    parser.add_argument("--executor_threads", type=int, default=256,
+                        help="Threads for dispatching concurrent get_observation requests.")
     return parser
 
 
@@ -88,6 +103,7 @@ def main() -> None:
         retriever_url=args.retriever_url,
         topk=args.topk,
         internal_topk=args.internal_topk,
+        executor_threads=args.executor_threads,
     )
     uvicorn.run(server.app, host=args.host, port=args.port)
 
