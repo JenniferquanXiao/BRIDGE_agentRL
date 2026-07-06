@@ -1,18 +1,39 @@
 # BRIDGE Search-R1 Current Status
 
-Last updated: 2026-07-05 00:56 JST.
+Last updated: 2026-07-06 21:40 JST.
 
 ## Current Queue State
 
 ```text
-8059932 bridge_200 failed with exit_status=1 (Ray head-node memory OOM during step 2)
-8061368 bridge_rag deleted 2026-07-05 (qdel while hqw, owner decision; resubmit only with fixed code)
-8061369 bridge_rl  deleted 2026-07-05 (qdel while hqw, owner decision; resubmit only with fixed code)
+8075696 bridge_200_r qw  formal segment 2 (resume from 8070039 global_step_30, GPU eta via B-lite leaf actor)
+8070039 bridge_200   done formal segment 1: healthy to step 30, deliberately qdel'ed 21:30 JST after the
+                          step-30 checkpoint landed (walltime kill 23:06 could not reach the step-35 save;
+                          early qdel gained ~1.7h of queue position at zero training loss)
 ```
 
-No jobs from this project are in the TSUBAME queue. RAG-then-RL has not been
-submitted. Full incident archive and mitigation proposals:
-`exp_logs/bridge_search_r1/incident_20260703_formal_8059932_oom.md`.
+## Formal Attempt 2 (active): 8070039 -> resume chain
+
+```text
+run_name=bridge-search-r1-7b-formal200-nodef2-wandb-tsubame_8070039 (same W&B run across segments)
+wandb=https://wandb.ai/team-sasya/bridge_search_r1/runs/ug4tvmra
+segment1=8070039: steps 1-30, checkpoints 5/10/15/20/25/30 (actor world_size=8 + bilevel_eta + data.pt),
+  CPU eta (32 threads, eta tax ~12-13 min per update), zero errors, reward 0.126@4 -> 0.414@20
+segment2=8075696 (qw): scripts/tsubame/bridge_search_r1_nodef2_formal200_resume_wandb.sh @ commit 377fb12,
+  ETA_REMOTE_ACTOR=1 + BILEVEL_ETA_GPU=1 (B-lite leaf actor, rehearsed in 8070467->8070530)
+segment2_startup_gates=Resuming ... from global_step_30; Loaded bilevel eta checkpoint (CPU->GPU
+  cross-mode); remote eta actor ready on device=cuda; reload POST 200; first formal-scale GPU chunked
+  update duration (projected ~95s chunk loop, eta tax ~12min -> ~3-4min); all training workers alive
+watchpoint=step-40 full validation (falls in segment 2): NQ gap vs baseline / posterior rank0 / top1 logq
+monitor=local workstation, 15-min ssh polls (task buakvgz5u)
+```
+
+Step-20 mid-run assessment and eta-side diagnosis are in AGENT.md (2026-07-06
+entries). Baseline comparison: BRIDGE 7-set avg 0.3520 vs own Search-R1 7B
+baseline 0.3886 at step 20; gap concentrated in NQ and 2Wiki.
+
+Historical: formal attempt 1 (8059932) failed with a head-node OOM; archive in
+`exp_logs/bridge_search_r1/incident_20260703_formal_8059932_oom.md`. The
+sections below this line predate attempt 2 and are kept as history.
 
 ## Main Formal Run
 
