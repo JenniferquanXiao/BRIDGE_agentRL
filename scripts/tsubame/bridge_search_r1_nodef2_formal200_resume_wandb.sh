@@ -13,7 +13,7 @@ export WORK=/work/1/ua04001
 export BS_ROOT=/gs/bs/tga-digitaltwin/sasya/$PROJECT_NAME
 export REPO_ROOT=$WORK/projects/$PROJECT_NAME
 
-export SOURCE_JOB_ID="${SOURCE_JOB_ID:-8059932}"
+export SOURCE_JOB_ID="${SOURCE_JOB_ID:-8070039}"
 export SOURCE_RUN_NAME="${SOURCE_RUN_NAME:-bridge-search-r1-7b-formal200-nodef2-wandb-tsubame_${SOURCE_JOB_ID}}"
 export RUN_NAME="${RUN_NAME:-$SOURCE_RUN_NAME}"
 export TOTAL_TRAINING_STEPS="${TOTAL_TRAINING_STEPS:-200}"
@@ -87,10 +87,12 @@ export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.25}"
 export MAX_NUM_SEQS="${MAX_NUM_SEQS:-256}"
 # 32 workers measured worse than 8 (153.6s vs 114s mean tool call, 1.9% timeouts) in 8067139.
 export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-8}"
-# BILEVEL_ETA_GPU=1 is BROKEN as-is: TaskRunner runtime_env inherits to child
-# actors and clobbers their GPU assignment (smoke 8069798). Keep 0 until the
-# dedicated eta-actor rework lands.
-export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-0}"
+# GPU eta via the dedicated leaf actor (B-lite): verified by the two-leg
+# cross-mode rehearsal 8070467 -> 8070530 (resume onto GPU actor, chunked
+# update 9.9s, workers unharmed). Requires ETA_REMOTE_ACTOR=1 — never enable
+# BILEVEL_ETA_GPU without it (TaskRunner inheritance kills workers, 8069798).
+export ETA_REMOTE_ACTOR="${ETA_REMOTE_ACTOR:-1}"
+export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-1}"
 export SAVE_FREQ="${SAVE_FREQ:-5}"
 export TEST_FREQ="${TEST_FREQ:-20}"
 export RETRIEVAL_AUDIT_FREQ="${RETRIEVAL_AUDIT_FREQ:-20}"
