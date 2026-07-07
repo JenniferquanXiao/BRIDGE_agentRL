@@ -214,3 +214,41 @@ def test_chunked_update_rejects_grad_norm_normalization(tmp_path):
     manager.eta_loss_normalization = "grad_norm"
     with pytest.raises(ValueError, match="eta_loss_normalization"):
         manager.update(events, theta_rows_for(events), global_step=2)
+
+
+def test_release_cuda_cache_calls_empty_cache_only_on_cuda(monkeypatch):
+    from types import SimpleNamespace
+
+    from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+
+    calls = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(True))
+    BilevelEtaManager._release_cuda_cache(SimpleNamespace(device=torch.device("cpu")))
+    assert calls == []
+    BilevelEtaManager._release_cuda_cache(SimpleNamespace(device=torch.device("cuda")))
+    assert calls == [True]
+
+
+def test_peak_mem_note_empty_on_cpu():
+    from types import SimpleNamespace
+
+    from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+
+    assert BilevelEtaManager._peak_mem_note(SimpleNamespace(device=torch.device("cpu"))) == ""
+
+
+def test_cuda_peak_helpers_use_implicit_current_device(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    fake = SimpleNamespace(device=torch.device("cuda"))
+    fake._peak_memory_allocated_gib = lambda: 2.5
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: calls.append("reset"))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: calls.append("synchronize"))
+
+    BilevelEtaManager._reset_cuda_peak_memory_stats(fake)
+    metrics = BilevelEtaManager._update_observation_metrics(fake, 0.0)
+
+    assert calls == ["reset", "synchronize"]
+    assert metrics["bilevel/eta_update_duration_s"] > 0.0
+    assert metrics["bilevel/eta_update_peak_memory_gib"] == 2.5
