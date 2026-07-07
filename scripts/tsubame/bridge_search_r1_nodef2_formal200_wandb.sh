@@ -40,12 +40,16 @@ export ETA_UPDATE_INTERVALS="${ETA_UPDATE_INTERVALS:-[2,4,8]}"
 export BILEVEL_RETRIEVER_FAISS_GPU="${BILEVEL_RETRIEVER_FAISS_GPU:-1}"
 export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.25}"
 export MAX_NUM_SEQS="${MAX_NUM_SEQS:-256}"
-# 32 workers measured worse than 8 (153.6s vs 114s mean tool call, 1.9% timeouts) in 8067139.
+# Worker count is not the dominant tool-latency variable (8 vs 32 differences
+# were environment noise; see tool_call_latency_analysis.md). Keep 8.
 export BILEVEL_TOOL_WORKERS="${BILEVEL_TOOL_WORKERS:-8}"
-# BILEVEL_ETA_GPU=1 is BROKEN as-is: TaskRunner runtime_env inherits to child
-# actors and clobbers their GPU assignment (smoke 8069798). Keep 0 until the
-# dedicated eta-actor rework lands.
-export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-0}"
+# GPU eta via the dedicated leaf actor (B-lite): verified at formal scale in
+# segment-2 job 8075696 (10,974-event chunked update, workers unharmed) after
+# smoke 8070083 and rehearsal 8070467->8070530. Requires ETA_REMOTE_ACTOR=1 —
+# never enable BILEVEL_ETA_GPU without it (TaskRunner runtime_env inherits to
+# child actors and clobbers their GPU assignment, smoke 8069798).
+export ETA_REMOTE_ACTOR="${ETA_REMOTE_ACTOR:-1}"
+export BILEVEL_ETA_GPU="${BILEVEL_ETA_GPU:-1}"
 export SAVE_FREQ="${SAVE_FREQ:-5}"
 export TEST_FREQ="${TEST_FREQ:-20}"
 export RETRIEVAL_AUDIT_FREQ="${RETRIEVAL_AUDIT_FREQ:-20}"
