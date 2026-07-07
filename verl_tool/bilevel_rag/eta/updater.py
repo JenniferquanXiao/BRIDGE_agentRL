@@ -675,6 +675,23 @@ class BilevelEtaManager:
     def _chunk_events(events: list[BilevelEvent], chunk_size: int) -> list[list[BilevelEvent]]:
         return [events[start : start + chunk_size] for start in range(0, len(events), chunk_size)]
 
+    def _release_cuda_cache(self) -> None:
+        """Return retained allocator blocks to the shared GPU after an update.
+
+        The eta actor shares its device with FSDP training workers. Early in
+        training the policy emits max-length junk queries, so a chunked update
+        peaks at tens of GiB; the caching allocator keeps that peak reserved
+        after the update and the next update_actor allocation on the same GPU
+        dies (ablations 8079126/8079127). Once per eta update — not a hot path.
+        """
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    def _peak_mem_note(self) -> str:
+        if self.device.type != "cuda":
+            return ""
+        return f" peak={torch.cuda.max_memory_allocated(self.device) / 2**30:.1f}GiB"
+
     @staticmethod
     def _flatten_event_row_keys(events: list[BilevelEvent]) -> tuple[list[str], list[int]]:
         event_ids = []
@@ -781,6 +798,8 @@ class BilevelEtaManager:
             f"chunk_size={self.eta_update_chunk_size}{mem_note}",
             flush=True,
         )
+        if self.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self.device)
         self.eta_optim.zero_grad()
         rag_loss_total = 0.0
         rl_loss_total = 0.0
@@ -866,7 +885,10 @@ class BilevelEtaManager:
             )
 
         self.eta_optim.step()
-        print(f"[bilevel_eta] chunked update done in {time.perf_counter() - update_start:.1f}s", flush=True)
+        print(
+            f"[bilevel_eta] chunked update done in {time.perf_counter() - update_start:.1f}s{self._peak_mem_note()}",
+            flush=True,
+        )
 
         posterior_metrics: dict[str, float] = {}
         if use_posterior and posterior_all.per_event_entropy.numel():
@@ -897,6 +919,7 @@ class BilevelEtaManager:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(posterior_metrics)
         metrics.update(self._renorm_offset_metrics(events))
+        self._release_cuda_cache()
         return EtaUpdateResult(metrics=metrics)
 
     def _update_rl_only_chunked(
@@ -912,8 +935,13 @@ class BilevelEtaManager:
         weight_total = event_weights(events, device=self.device).sum().clamp_min(1e-8)
 
         update_start = time.perf_counter()
+        mem_note = ""
+        if self.device.type == "cuda":
+            free_bytes, _ = torch.cuda.mem_get_info(self.device)
+            mem_note = f" gpu_free={free_bytes / 2**30:.1f}GiB"
+            torch.cuda.reset_peak_memory_stats(self.device)
         print(
-            f"[bilevel_eta] chunked rl-only update start: events={len(events)} chunks={len(chunks)}",
+            f"[bilevel_eta] chunked rl-only update start: events={len(events)} chunks={len(chunks)}{mem_note}",
             flush=True,
         )
         self.eta_optim.zero_grad()
@@ -942,7 +970,10 @@ class BilevelEtaManager:
                 flush=True,
             )
         self.eta_optim.step()
-        print(f"[bilevel_eta] chunked rl-only update done in {time.perf_counter() - update_start:.1f}s", flush=True)
+        print(
+            f"[bilevel_eta] chunked rl-only update done in {time.perf_counter() - update_start:.1f}s{self._peak_mem_note()}",
+            flush=True,
+        )
 
         top1_logq_mean = self._post_update_top1_logq(events)
         self.save_runtime_and_maybe_checkpoint(global_step=global_step, is_last_step=is_last_step)
@@ -967,6 +998,7 @@ class BilevelEtaManager:
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(self._renorm_offset_metrics(events))
+        self._release_cuda_cache()
         return EtaUpdateResult(metrics=metrics)
 
     def update(
@@ -1084,6 +1116,7 @@ class BilevelEtaManager:
         metrics.update(normalization_metrics)
         metrics.update(posterior_metrics)
         metrics.update(self._renorm_offset_metrics(events))
+        self._release_cuda_cache()
         return EtaUpdateResult(metrics=metrics)
 
     def update_rl_only(
@@ -1149,6 +1182,7 @@ class BilevelEtaManager:
         if top1_logq_mean is not None:
             metrics["bilevel/eta_top1_logq_mean"] = top1_logq_mean
         metrics.update(self._renorm_offset_metrics(events))
+        self._release_cuda_cache()
         return EtaUpdateResult(metrics=metrics)
 
     def save_runtime_and_maybe_checkpoint(self, *, global_step: int, is_last_step: bool = False) -> None:

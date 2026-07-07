@@ -214,3 +214,24 @@ def test_chunked_update_rejects_grad_norm_normalization(tmp_path):
     manager.eta_loss_normalization = "grad_norm"
     with pytest.raises(ValueError, match="eta_loss_normalization"):
         manager.update(events, theta_rows_for(events), global_step=2)
+
+
+def test_release_cuda_cache_calls_empty_cache_only_on_cuda(monkeypatch):
+    from types import SimpleNamespace
+
+    from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+
+    calls = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: calls.append(True))
+    BilevelEtaManager._release_cuda_cache(SimpleNamespace(device=torch.device("cpu")))
+    assert calls == []
+    BilevelEtaManager._release_cuda_cache(SimpleNamespace(device=torch.device("cuda")))
+    assert calls == [True]
+
+
+def test_peak_mem_note_empty_on_cpu():
+    from types import SimpleNamespace
+
+    from verl_tool.bilevel_rag.eta.updater import BilevelEtaManager
+
+    assert BilevelEtaManager._peak_mem_note(SimpleNamespace(device=torch.device("cpu"))) == ""
