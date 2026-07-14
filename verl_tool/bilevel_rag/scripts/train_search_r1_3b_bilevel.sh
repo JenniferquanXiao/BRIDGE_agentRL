@@ -181,9 +181,13 @@ retriever_port=${RETRIEVER_PORT:-8000}
 retriever_url=http://127.0.0.1:${retriever_port}/retrieve
 reload_url=http://127.0.0.1:${retriever_port}/reload_adapter
 
-tool_host=$(hostname -i | awk '{print $1}')
+tool_host=${TOOL_HOST:-$(hostname -i | awk '{print $1}')}
 tool_port=${TOOL_PORT:-$(shuf -i 30000-31000 -n 1)}
-tool_server_url=http://${tool_host}:${tool_port}/get_observation
+if [[ "${tool_host}" == *:* ]]; then
+  tool_server_url="http://[${tool_host}]:${tool_port}/get_observation"
+else
+  tool_server_url="http://${tool_host}:${tool_port}/get_observation"
+fi
 
 action_stop_tokens=${ACTION_STOP_TOKENS:-"</search>,</answer>"}
 action_stop_tokens_file="$(mktemp)"
@@ -343,4 +347,3 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   +bilevel_rag.post_update_eta_metrics=${post_update_eta_metrics} \
   +bilevel_rag.post_update_eta_metric_max_events=${post_update_eta_metric_max_events} \
   "$@"
-
