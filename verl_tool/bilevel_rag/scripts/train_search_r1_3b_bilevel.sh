@@ -120,9 +120,7 @@ retrieval_audit_content_chars=${RETRIEVAL_AUDIT_CONTENT_CHARS:-2048}
 retrieval_audit_prefix_chars=${RETRIEVAL_AUDIT_PREFIX_CHARS:-1024}
 ray_tmpdir=${RAY_TMPDIR:-/ephemeral/quan/tmp/ray}
 retrieval_use_fp16=${BILEVEL_RETRIEVAL_USE_FP16:-false}
-# qxiao2's isolated FAISS-GPU 1.10.0 lacks IO_FLAG_MMAP_IFC. Keep mmap
-# opt-in until the runtime is upgraded; the code fails loudly if forced on.
-doc_vector_mmap=${BILEVEL_DOC_VECTOR_MMAP:-false}
+doc_vector_mmap=${BILEVEL_DOC_VECTOR_MMAP:-true}
 theta_likelihood_micro_batch_size=${THETA_LIKELIHOOD_MICRO_BATCH_SIZE:-8}
 theta_likelihood_use_dynamic_bsz=${THETA_LIKELIHOOD_USE_DYNAMIC_BSZ:-true}
 theta_likelihood_sort_rows=${THETA_LIKELIHOOD_SORT_ROWS:-true}
