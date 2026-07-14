@@ -86,6 +86,9 @@ class BilevelEtaManager:
         self.doc_store = FaissDocVectorStore(
             bilevel_cfg.get("index_path", "./data/search_r1/retriever_index/e5_Flat.index"),
             use_mmap=bool(bilevel_cfg.get("doc_vector_mmap", False)),
+            vector_path=bilevel_cfg.get("doc_vector_path"),
+            metadata_path=bilevel_cfg.get("doc_vector_metadata_path"),
+            corpus_path=bilevel_cfg.get("corpus_path"),
         )
         self.eta_lr = float(bilevel_cfg.get("eta_lr", 1e-5))
         self.eta_weight_decay = float(bilevel_cfg.get("eta_weight_decay", 0.0))
@@ -444,6 +447,7 @@ class BilevelEtaManager:
             "q_temperature": self.q_temperature,
             "eta_query_batch_size": self.eta_query_batch_size,
             "eta_update_chunk_size": self.eta_update_chunk_size,
+            "doc_vector_store": self.doc_store.describe() if hasattr(self, "doc_store") else None,
             "post_update_eta_metrics": self.post_update_eta_metrics,
             "post_update_eta_metric_max_events": self.post_update_eta_metric_max_events,
         }
@@ -488,6 +492,16 @@ class BilevelEtaManager:
                 for key in ("rl", "rag"):
                     value = ema_state.get(key)
                     self._eta_loss_norm_ema[key] = None if value is None else float(value)
+            saved_store = metadata.get("doc_vector_store")
+            if isinstance(saved_store, dict) and hasattr(self, "doc_store"):
+                current_store = self.doc_store.describe()
+                for key in ("rows", "dimension", "index_sha256", "vector_sha256", "corpus_sha256"):
+                    expected = saved_store.get(key)
+                    if expected is not None and current_store.get(key) != expected:
+                        raise RuntimeError(
+                            f"resumed eta checkpoint uses a different document-vector artifact: {key} "
+                            f"{current_store.get(key)!r} != {expected!r}"
+                        )
             return metadata
         return {"adapter_path": str(adapter_dir)}
 
