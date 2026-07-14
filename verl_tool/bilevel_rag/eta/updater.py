@@ -46,6 +46,13 @@ class BilevelEtaManager:
         )
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device = device
+        if device.type == "cuda":
+            free_bytes, total_bytes = torch.cuda.mem_get_info()
+            print(
+                f"[bilevel_eta] cuda device {torch.cuda.get_device_name(device)}: "
+                f"free {free_bytes / 2**30:.1f}GiB / total {total_bytes / 2**30:.1f}GiB",
+                flush=True,
+            )
         self.query_cfg = query_cfg
         initial_eta_adapter_path = self._optional_path(bilevel_cfg.get("initial_eta_adapter_path"))
         self.eta = E5QueryEncoder(query_cfg, adapter_path=initial_eta_adapter_path, trainable=True).to(device)
