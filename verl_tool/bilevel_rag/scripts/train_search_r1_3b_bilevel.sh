@@ -184,8 +184,17 @@ fi
 
 retriever_host=${RETRIEVER_HOST:-0.0.0.0}
 retriever_port=${RETRIEVER_PORT:-8000}
-retriever_url=http://127.0.0.1:${retriever_port}/retrieve
-reload_url=http://127.0.0.1:${retriever_port}/reload_adapter
+retriever_mode=${RETRIEVER_MODE:-local}
+if [[ "${retriever_mode}" == "external" ]]; then
+  retriever_url=${BILEVEL_RETRIEVER_URL:-${RETRIEVER_URL:?RETRIEVER_URL is required in external mode}}
+  reload_url=${BILEVEL_RELOAD_URL:-${RELOAD_URL:?RELOAD_URL is required in external mode}}
+elif [[ "${retriever_mode}" == "local" ]]; then
+  retriever_url=http://127.0.0.1:${retriever_port}/retrieve
+  reload_url=http://127.0.0.1:${retriever_port}/reload_adapter
+else
+  echo "RETRIEVER_MODE must be local or external, got ${retriever_mode}" >&2
+  exit 1
+fi
 
 tool_host=${TOOL_HOST:-$(hostname -i | awk '{print $1}')}
 tool_port=${TOOL_PORT:-$(shuf -i 30000-31000 -n 1)}
@@ -196,20 +205,24 @@ else
 fi
 
 action_stop_tokens=${ACTION_STOP_TOKENS:-"</search>,</answer>"}
-action_stop_tokens_file="$(mktemp)"
+action_stop_tokens_file=${ACTION_STOP_TOKENS_FILE:-$(mktemp)}
+mkdir -p "$(dirname "${action_stop_tokens_file}")"
 echo -e -n "${action_stop_tokens}" > "${action_stop_tokens_file}"
 
-python -m verl_tool.bilevel_rag.retrieval.server \
-  --index_path "${index_file}" \
-  --corpus_path "${corpus_file}" \
-  --retriever_model "${retriever_model}" \
-  --eta_adapter_path "${server_eta_adapter_path}" \
-  --topk "${server_internal_topk}" \
-  --q_temperature "${q_temperature}" \
-  --host "${retriever_host}" \
-  --port "${retriever_port}" \
-  --faiss_gpu &
-retriever_pid=$!
+retriever_pid=""
+if [[ "${retriever_mode}" == "local" ]]; then
+  python -m verl_tool.bilevel_rag.retrieval.server \
+    --index_path "${index_file}" \
+    --corpus_path "${corpus_file}" \
+    --retriever_model "${retriever_model}" \
+    --eta_adapter_path "${server_eta_adapter_path}" \
+    --topk "${server_internal_topk}" \
+    --q_temperature "${q_temperature}" \
+    --host "${retriever_host}" \
+    --port "${retriever_port}" \
+    --faiss_gpu &
+  retriever_pid=$!
+fi
 
 python -m verl_tool.bilevel_rag.tool_server.server \
   --host "${tool_host}" \
@@ -221,10 +234,19 @@ python -m verl_tool.bilevel_rag.tool_server.server \
 tool_pid=$!
 
 cleanup() {
-  kill "${tool_pid}" "${retriever_pid}" 2>/dev/null || true
+  kill "${tool_pid}" 2>/dev/null || true
+  if [[ -n "${retriever_pid}" ]]; then
+    kill "${retriever_pid}" 2>/dev/null || true
+  fi
   rm -f "${action_stop_tokens_file}"
 }
 trap cleanup EXIT
+
+if [[ -n "${RAY_ADDRESS:-}" ]]; then
+  ray_init_override="+ray_kwargs.ray_init.address=${RAY_ADDRESS}"
+else
+  ray_init_override="+ray_kwargs.ray_init._temp_dir=${ray_tmpdir}"
+fi
 
 python -m verl_tool.bilevel_rag.trainer.main_ppo \
   algorithm.adv_estimator=${rl_alg} \
@@ -304,7 +326,7 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   trainer.test_freq=${test_freq} \
   trainer.default_local_dir="${default_local_dir}" \
   trainer.validation_data_dir="${validation_data_dir}" \
-  +ray_kwargs.ray_init._temp_dir="${ray_tmpdir}" \
+  "${ray_init_override}" \
   +bilevel_rag.retrieval_audit_dir="${retrieval_audit_dir}" \
   +bilevel_rag.retrieval_audit_freq=${retrieval_audit_freq} \
   +bilevel_rag.retrieval_audit_max_events=${retrieval_audit_max_events} \

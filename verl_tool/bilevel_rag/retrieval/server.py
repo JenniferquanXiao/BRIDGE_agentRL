@@ -26,6 +26,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from verl_tool.bilevel_rag.eta.query_encoder import E5QueryEncoder, QueryEncoderConfig
+from verl_tool.bilevel_rag.retrieval.distributed import ShardSearchClient
 from verl_tool.bilevel_rag.retrieval.metadata import canonical_doc_id, content_from_doc
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,8 @@ class RetrievalConfig:
         retrieval_batch_size: int = 512,
         eta_adapter_path: str | None = None,
         q_temperature: float = 1.0,
+        shard_urls: list[str] | None = None,
+        shard_timeout: float = 300.0,
     ):
         self.index_path = index_path
         self.corpus_path = corpus_path
@@ -71,6 +74,8 @@ class RetrievalConfig:
         self.retrieval_batch_size = retrieval_batch_size
         self.eta_adapter_path = eta_adapter_path
         self.q_temperature = q_temperature
+        self.shard_urls = list(shard_urls or [])
+        self.shard_timeout = shard_timeout
 
 
 def load_corpus(corpus_path: str):
@@ -92,13 +97,17 @@ class BilevelDenseRetriever:
         self.config = config
         if faiss is None:
             raise RuntimeError("faiss is required to run the bilevel retrieval server")
-        self.cpu_index = faiss.read_index(config.index_path)
-        self.index = self.cpu_index
-        if config.faiss_gpu:
-            co = faiss.GpuMultipleClonerOptions()
-            co.useFloat16 = True
-            co.shard = True
-            self.index = faiss.index_cpu_to_all_gpus(self.cpu_index, co=co)
+        self.shard_client = ShardSearchClient(config.shard_urls, timeout=config.shard_timeout) if config.shard_urls else None
+        self.cpu_index = None
+        self.index = None
+        if self.shard_client is None:
+            self.cpu_index = faiss.read_index(config.index_path)
+            self.index = self.cpu_index
+            if config.faiss_gpu:
+                co = faiss.GpuMultipleClonerOptions()
+                co.useFloat16 = True
+                co.shard = True
+                self.index = faiss.index_cpu_to_all_gpus(self.cpu_index, co=co)
         self.corpus = load_corpus(config.corpus_path)
         self.adapter_version = "initial"
         self.query_cfg = QueryEncoderConfig(
@@ -176,7 +185,10 @@ class BilevelDenseRetriever:
         for start_idx in range(0, len(query_list), self.batch_size):
             query_batch = query_list[start_idx : start_idx + self.batch_size]
             query_emb = self._encode(query_batch)
-            batch_scores, batch_idxs = self.index.search(query_emb, k=num)
+            if self.shard_client is None:
+                batch_scores, batch_idxs = self.index.search(query_emb, k=num)
+            else:
+                batch_scores, batch_idxs = self.shard_client.search(query_emb, num)
             batch_scores = batch_scores.tolist()
             batch_idxs = batch_idxs.tolist()
             flat_idxs = [int(idx) for row in batch_idxs for idx in row if int(idx) >= 0]
@@ -324,6 +336,15 @@ def health():
     }
     if batcher is not None:
         payload["query_batcher"] = dict(batcher.stats)
+    if retriever is not None and retriever.shard_client is not None:
+        try:
+            payload["retrieval_mode"] = "distributed"
+            payload["shards"] = retriever.shard_client.health()
+        except Exception as exc:
+            payload["status"] = "degraded"
+            payload["shard_error"] = str(exc)
+    elif retriever is not None:
+        payload["retrieval_mode"] = "local"
     return payload
 
 
@@ -375,6 +396,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="How long to wait after the first pending query to coalesce more into one batch.")
     parser.add_argument("--max_batch_queries", type=int, default=512,
                         help="Stop coalescing once this many queries are pending in one batch.")
+    parser.add_argument("--shard_url", action="append", default=[],
+                        help="FAISS shard base URL; pass once per shard to enable distributed mode.")
+    parser.add_argument("--shard_timeout", type=float, default=300.0)
     return parser
 
 
@@ -392,6 +416,8 @@ def main():
         eta_adapter_path=args.eta_adapter_path,
         q_temperature=args.q_temperature,
         faiss_gpu=args.faiss_gpu,
+        shard_urls=args.shard_url,
+        shard_timeout=args.shard_timeout,
     )
     logger.info("Bilevel retrieval config: %s", json.dumps(vars(server_config), indent=2))
     retriever = BilevelDenseRetriever(server_config)
@@ -400,4 +426,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
