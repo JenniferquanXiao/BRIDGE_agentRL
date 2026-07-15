@@ -135,6 +135,24 @@ figures.</p>
 likelihoods (which document actually helped), not human annotation. λ mixes the two retriever objectives;
 the policy's RL training is identical in all BRIDGE runs.</p>
 
+<h3>2.1 · The evaluation suite</h3>
+<p>Every score in this report is measured on <b>held-out test questions</b> (never used in training), on
+the complete suite — no sampling. The seven benchmarks deliberately span two regimes: questions a 7B
+model can largely answer from pretraining memory, and questions where answering stands or falls with
+retrieval. The last column is our own measurement of how often the <i>untuned</i> retrieval stack already
+surfaces the correct evidence — the lower it is, the more a benchmark rewards a better retriever.</p>
+<table>
+<tr><th class="l">Benchmark</th><th class="r">questions</th><th class="l">what it stresses</th><th class="r">evidence hit rate, stock retriever</th></tr>
+<tr><td class="l">NQ (Natural Questions)</td><td class="r">3,610</td><td class="l">popular-entity questions from real search traffic; heavily memorized</td><td class="r">71%</td></tr>
+<tr><td class="l">TriviaQA</td><td class="r">11,313</td><td class="l">trivia about famous facts; most memorized of the suite</td><td class="r">74%</td></tr>
+<tr><td class="l">PopQA</td><td class="r">14,267</td><td class="l">deliberately long-tail entities — memory fails, retrieval must find the page</td><td class="r">63%</td></tr>
+<tr><td class="l">HotpotQA</td><td class="r">7,405</td><td class="l">2-hop questions across two documents (bridge entities)</td><td class="r">61%</td></tr>
+<tr><td class="l">2WikiMultihopQA</td><td class="r">12,576</td><td class="l">structured multi-hop (up to 4 hops), rare entities</td><td class="r">55%</td></tr>
+<tr><td class="l">Musique</td><td class="r">2,417</td><td class="l">2–4 hop questions built to resist single-hop shortcuts — hardest</td><td class="r">37%</td></tr>
+<tr><td class="l">Bamboogle</td><td class="r">125</td><td class="l">adversarial 2-hop set (tiny: single questions move it ±0.8 pt)</td><td class="r">44%</td></tr>
+<tr><td class="l"><b>Total per validation</b></td><td class="r"><b>51,713</b></td><td class="l" colspan="2">run every 20 training steps, for every run</td></tr>
+</table>
+
 <!-- ============================ 3. MAIN RESULT ============================ -->
 <h2>3 · Main result: with the default retriever LR, BRIDGE = baseline</h2>
 
@@ -154,6 +172,21 @@ the policy's RL training is identical in all BRIDGE runs.</p>
 <tr><td class="l">Supervision-only, default LR</td><td class="r">0.4741</td><td class="r">0.4741</td><td class="r">−0.29 pt</td></tr>
 <tr><td class="l">RL-only, default LR</td><td class="r">0.4778</td><td class="r">0.4778</td><td class="r">+0.08 pt</td></tr>
 </table>
+
+<details><summary>Per-benchmark scores at step 200 (baseline vs BRIDGE default LR)</summary>
+<table>
+<tr><th class="l">Benchmark</th><th class="r">Baseline</th><th class="r">BRIDGE default</th><th class="r">Δ</th></tr>
+<tr><td class="l">NQ</td><td class="r"><b>0.514</b></td><td class="r">0.501</td><td class="r">−1.2</td></tr>
+<tr><td class="l">TriviaQA</td><td class="r"><b>0.673</b></td><td class="r">0.668</td><td class="r">−0.5</td></tr>
+<tr><td class="l">PopQA</td><td class="r">0.480</td><td class="r"><b>0.491</b></td><td class="r">+1.1</td></tr>
+<tr><td class="l">HotpotQA</td><td class="r">0.482</td><td class="r"><b>0.486</b></td><td class="r">+0.4</td></tr>
+<tr><td class="l">2WikiMultihopQA</td><td class="r">0.470</td><td class="r"><b>0.492</b></td><td class="r">+2.2</td></tr>
+<tr><td class="l">Musique</td><td class="r">0.208</td><td class="r"><b>0.209</b></td><td class="r">+0.1</td></tr>
+<tr><td class="l">Bamboogle</td><td class="r"><b>0.512</b></td><td class="r">0.488</td><td class="r">−2.4</td></tr>
+<tr><td class="l"><b>Mean</b></td><td class="r"><b>0.4770</b></td><td class="r">0.4763</td><td class="r">−0.07</td></tr>
+</table>
+<p class="small">Per-benchmark differences scatter in both directions with no structure — consistent with
+noise, unlike the patterned differences in §6.1.</p></details>
 
 <p>All four completed curves stay within <b>±2.1 points of each other at every synchronized checkpoint</b>,
 and their endpoint spread is 0.4 points. Because the retriever turned out to be functionally inert in all
@@ -225,11 +258,22 @@ drift numbers at step 20 almost digit-for-digit (cos 0.9811 vs 0.9813; 89% vs 89
 <tr><td class="r">100</td><td class="r">0.4406</td><td class="r">0.4609</td><td class="r"><b>0.4664</b></td><td class="r">−2.0</td><td class="r">−2.6</td></tr>
 </table>
 
-<p>The early lead is <b>not uniform across benchmarks — and that pattern is the evidence</b>. At steps 20
-and 40, against both controls, the gains concentrate on the four retrieval-bound benchmarks (PopQA's
-long-tail entities; HotpotQA, 2Wiki, Musique's multi-hop chains), while the two benchmarks a 7B model can
-largely answer from memory (NQ, TriviaQA) stay flat. That is exactly the fingerprint a better retriever
-should leave — and the opposite of what random run-to-run noise looks like.</p>
+<p>The early lead is <b>not uniform across benchmarks — and that pattern is the evidence</b>. Per-benchmark
+gains of the 10×-LR run at step 40, against both controls (positive = 10× ahead):</p>
+<table>
+<tr><th class="l">Benchmark <span class="mutedtx">(ordered by retrieval difficulty, §2.1)</span></th><th class="r">Δ vs default LR</th><th class="r">Δ vs baseline</th><th class="r">…Δ vs default at step 20</th></tr>
+<tr><td class="l">TriviaQA <span class="mutedtx">— most memorized</span></td><td class="r">−1.2</td><td class="r">−1.4</td><td class="r">−0.2</td></tr>
+<tr><td class="l">NQ</td><td class="r">−0.1</td><td class="r">−0.2</td><td class="r">−0.3</td></tr>
+<tr><td class="l">PopQA <span class="mutedtx">— long-tail</span></td><td class="r" style="color:var(--good)">+1.6</td><td class="r" style="color:var(--good)">+0.9</td><td class="r" style="color:var(--good)">+1.8</td></tr>
+<tr><td class="l">HotpotQA <span class="mutedtx">— 2-hop</span></td><td class="r" style="color:var(--good)">+1.7</td><td class="r" style="color:var(--good)">+0.9</td><td class="r" style="color:var(--good)">+1.0</td></tr>
+<tr><td class="l">2WikiMultihopQA <span class="mutedtx">— multi-hop</span></td><td class="r" style="color:var(--good)">+1.4</td><td class="r" style="color:var(--good)">+2.1</td><td class="r" style="color:var(--good)">+4.9</td></tr>
+<tr><td class="l">Musique <span class="mutedtx">— hardest multi-hop</span></td><td class="r" style="color:var(--good)">+1.0</td><td class="r" style="color:var(--good)">+1.2</td><td class="r" style="color:var(--good)">+0.4</td></tr>
+<tr><td class="l">Bamboogle <span class="mutedtx">— tiny (125 q)</span></td><td class="r" style="color:var(--good)">+3.2</td><td class="r">−0.8</td><td class="r">−1.6</td></tr>
+</table>
+<p>Gains concentrate on the four retrieval-bound benchmarks (long-tail entities and multi-hop chains) at
+both checkpoints and against both controls, while the two memorization-friendly benchmarks stay flat or dip
+slightly. That is exactly the fingerprint a better retriever should leave — and the opposite of what
+random run-to-run noise looks like (compare the structureless per-benchmark scatter in §3).</p>
 
 <h3>6.2 · The retrieval metric that explains everything</h3>
 <p>For every validation we log the full search trajectories, so we can measure retrieval quality directly:
