@@ -33,3 +33,18 @@ def test_blank_device_falls_back_to_zero(monkeypatch):
     monkeypatch.setenv("BILEVEL_ETA_GPU", "yes")
     monkeypatch.setenv("BILEVEL_ETA_GPU_DEVICE", "  ")
     assert bilevel_eta_gpu_env_vars()["CUDA_VISIBLE_DEVICES"] == "0"
+
+
+def test_serialized_config_does_not_depend_on_ray_worker_env(monkeypatch):
+    monkeypatch.delenv("BILEVEL_ETA_GPU", raising=False)
+    monkeypatch.delenv("BILEVEL_ETA_GPU_DEVICE", raising=False)
+    assert bilevel_eta_gpu_env_vars(enabled=True, device=2) == {
+        "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
+        "CUDA_VISIBLE_DEVICES": "2",
+    }
+
+
+def test_serialized_config_overrides_legacy_env(monkeypatch):
+    monkeypatch.setenv("BILEVEL_ETA_GPU", "1")
+    monkeypatch.setenv("BILEVEL_ETA_GPU_DEVICE", "3")
+    assert bilevel_eta_gpu_env_vars(enabled=False, device=2) is None

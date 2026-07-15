@@ -74,7 +74,10 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
         if getattr(self, "_bilevel_eta_actor", None) is None:
             cfg = self.config.get("bilevel_rag", {})
             options: dict = {"num_cpus": int(cfg.get("eta_actor_num_cpus", 4))}
-            env_vars = bilevel_eta_gpu_env_vars()
+            env_vars = bilevel_eta_gpu_env_vars(
+                enabled=cfg.get("eta_actor_use_gpu"),
+                device=cfg.get("eta_actor_gpu_device"),
+            )
             if env_vars is not None:
                 # Safe on a leaf actor only: runtime envs inherit to descendants,
                 # and this actor has none (see eta/actor.py and smoke 8069798).

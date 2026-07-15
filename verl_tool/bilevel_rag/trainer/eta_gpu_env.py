@@ -13,11 +13,13 @@ import os
 _TRUTHY = {"1", "true", "yes", "on"}
 
 
-def bilevel_eta_gpu_env_vars() -> dict[str, str] | None:
-    """Return leaf-actor CUDA environment variables, or ``None`` when disabled."""
-    if os.getenv("BILEVEL_ETA_GPU", "0").strip().lower() not in _TRUTHY:
+def bilevel_eta_gpu_env_vars(*, enabled=None, device=None) -> dict[str, str] | None:
+    """Return leaf-actor CUDA variables from serialized config or legacy env."""
+    enabled = os.getenv("BILEVEL_ETA_GPU", "0") if enabled is None else enabled
+    if str(enabled).strip().lower() not in _TRUTHY:
         return None
-    device = os.getenv("BILEVEL_ETA_GPU_DEVICE", "0").strip() or "0"
+    device = os.getenv("BILEVEL_ETA_GPU_DEVICE", "0") if device is None else device
+    device = str(device).strip() or "0"
     return {
         "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
         "CUDA_VISIBLE_DEVICES": device,
