@@ -46,7 +46,7 @@ tr.hl td{background:color-mix(in srgb, var(--s1) 7%, transparent)}
 .tile .lb{font-size:12.5px;color:var(--ink2)}
 .tile .v{font-size:26px;font-weight:600;margin-top:2px}
 .tile .d{font-size:12.5px;margin-top:2px;color:var(--ink2)}
-.tile .d .up{color:var(--good);font-weight:600} .tile .d .dn{color:var(--bad);font-weight:600}
+.tile .up{color:var(--good);font-weight:600} .tile .dn{color:var(--bad);font-weight:600}
 .fig{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:16px 16px 8px;margin:16px 0}
 .fig h4{margin:0 0 2px;font-size:14.5px}
 .fig .cap{font-size:12.5px;color:var(--ink2);margin:0 0 8px}
@@ -96,18 +96,17 @@ July 15, 2026 · reporting window June 29 – July 15 · all numbers reproducibl
 successes and failures — with no retrieval labels. The question of this stage: does the trainable
 retriever actually contribute?</p>
 
-<p><b>What we found, in three acts.</b>
+<p><b>What we found.</b>
 <b>(1)</b> Under the original configuration the answer is a rigorous <i>no</i>: across four independent
 200-step runs, BRIDGE tracks the no-trainable-retriever baseline within run-to-run noise at every
-checkpoint — because the retriever, while receiving correct training signal, moved too slowly to change
-any retrieval result (§4).
-<b>(2)</b> We proved the mechanism itself is sound: raising the retriever learning rate 10× activates it —
-retrieval behavior changes within 20 steps, evidence quality improves on exactly the question types that
-need retrieval most, and answer accuracy follows (§5–6).
-<b>(3)</b> We also found the failure mode on the other side: trained too long at 10×, the retriever
-over-shoots and starts damaging previously-correct retrievals. The productive window is steps 40–60,
-which gives a concrete, cheap prescription (freeze or decay the retriever after early training) for the
-next stage (§6).</p>
+checkpoint. The reason is not the method but a hyperparameter: the retriever received correct training
+signal yet moved too slowly to change any retrieval result (§4).
+<b>(2)</b> The mechanism itself works. Raising the retriever learning rate 10× activates it: retrieval
+behavior changes within 20 steps, evidence quality improves on precisely the question types that depend
+on retrieval, and answer accuracy follows (§5–6).
+<b>(3)</b> Trained too long at 10×, the retriever over-shoots and starts damaging retrievals that were
+already correct. Its productive window is steps 40–60, which yields a cheap prescription for the next
+stage: train the retriever early, then freeze or decay it (§6).</p>
 
 <p><b>Engineering.</b> In parallel we made the training stack ~2× faster per step, removed ~600 GB of
 redundant memory pressure, and fixed four correctness bugs — including one that silently inflated the RL
@@ -191,10 +190,10 @@ noise, unlike the patterned differences in §6.1.</p></details>
 <p>All four completed curves stay within <b>±2.1 points of each other at every synchronized checkpoint</b>,
 and their endpoint spread is 0.4 points. Because the retriever turned out to be functionally inert in all
 three BRIDGE variants (next section), these four runs are effectively <b>four repetitions of the same
-policy-training experiment</b> — which is scientifically useful: they establish the run-to-run noise scale
-(≈ ±3 points at any single checkpoint, ±1.5 points on the retrieval metric) that we use to judge every
-later comparison. The mixing weight λ had no measurable effect — as expected once you know the retriever
-wasn't moving.</p>
+policy-training experiment</b>. That accident has value: it establishes the run-to-run noise scale
+(≈ ±3 points at any single checkpoint, ±1.5 points on the retrieval metric) against which every later
+comparison in this report is judged. The mixing weight λ had no measurable effect, as expected once you
+know the retriever wasn't moving.</p>
 
 <!-- ============================ 4. DIAGNOSIS ============================ -->
 <h2>4 · Diagnosis: the retriever was receiving signal but stepping too slowly</h2>
@@ -216,8 +215,8 @@ was too small to change a single retrieval result. Two follow-up checks complete
 <ul>
 <li><b>The teaching signal itself is good.</b> The credit the policy assigns to documents is sharp
 (top document holds up to 78% of the credit mass), and in over 80% of training events the document the
-policy most wants is <i>not</i> the one the retriever currently ranks first — i.e., there was plenty to
-learn; the retriever just wasn't moving fast enough to learn it.</li>
+policy most wants is <i>not</i> the one the retriever currently ranks first. There was plenty left to
+teach.</li>
 <li><b>Extrapolation.</b> At the measured drift rate, a visible ranking change needs ~1,000 steps —
 5× the entire experiment. The learning rate, not the architecture, is the bottleneck.</li>
 </ul>
@@ -258,10 +257,9 @@ drift numbers at step 20 almost digit-for-digit (cos 0.9811 vs 0.9813; 89% vs 89
 <tr><td class="r">100</td><td class="r">0.4406</td><td class="r">0.4609</td><td class="r"><b>0.4664</b></td><td class="r">−2.0</td><td class="r">−2.6</td></tr>
 </table>
 
-<p>The early lead is <b>not uniform across benchmarks — and that pattern is the evidence</b>. The table
-tracks the 10×-LR run's per-benchmark gap to the default-LR run at every checkpoint so far (green ≥ +1,
-red ≤ −1). At step 40 the picture against the baseline is the same shape (retrieval-bound benchmarks
-+0.9…+2.1, memorized ones −0.2/−1.4).</p>
+<p>The averages above hide the informative part. The table below tracks the 10×-LR run's per-benchmark
+gap to the default-LR run at every checkpoint so far (green ≥ +1, red ≤ −1; the step-40 picture against
+the baseline has the same shape).</p>
 <table>
 <tr><th class="l">Benchmark <span class="mutedtx">(ordered by retrieval difficulty, §2.1)</span></th><th class="r">step 20</th><th class="r">40</th><th class="r">60</th><th class="r">80</th><th class="r">100</th></tr>
 <tr><td class="l">TriviaQA <span class="mutedtx">— most memorized</span></td><td class="r">−0.2</td><td class="r" style="color:var(--bad)">−1.2</td><td class="r" style="color:var(--bad)">−1.5</td><td class="r" style="color:var(--bad)">−1.1</td><td class="r" style="color:var(--bad)">−2.4</td></tr>
@@ -273,14 +271,13 @@ red ≤ −1). At step 40 the picture against the baseline is the same shape (re
 <tr><td class="l">Bamboogle <span class="mutedtx">— tiny (125 q), noisy</span></td><td class="r" style="color:var(--bad)">−1.6</td><td class="r" style="color:var(--good)">+3.2</td><td class="r" style="color:var(--bad)">−4.0</td><td class="r" style="color:var(--bad)">−4.0</td><td class="r">+0.8</td></tr>
 <tr><td class="l"><b>7-benchmark mean</b></td><td class="r"><b>+0.9</b></td><td class="r"><b>+1.1</b></td><td class="r"><b>+0.2</b></td><td class="r"><b>+0.1</b></td><td class="r"><b>−2.0</b></td></tr>
 </table>
-<p>Read along each row: at steps 20–40 the gains concentrate on the retrieval-bound benchmarks (long-tail
-entities and multi-hop chains) while the memorization-friendly ones stay flat — exactly the fingerprint a
-better retriever should leave, and the opposite of structureless run-to-run noise (compare §3). Then the
-same rows flip sign one by one as the retriever over-trains — PopQA first (step 80), 2Wiki holding out
-longest (+4.9 at step 80, −3.9 at 100). The fingerprint appears and disappears with the retriever's
-productive window; §6.2 shows the same wave in the retrieval metric itself.</p>
+<p>At steps 20–40 the gains sit exactly where a better retriever would put them: on the long-tail and
+multi-hop benchmarks, while the memorization-friendly ones stay flat. Random run-to-run noise does not
+produce this layering (compare the structureless scatter in §3). From step 60 the same rows flip sign one
+by one as the retriever over-trains: PopQA first, 2Wiki holding out longest (+4.9 at step 80, −3.9 at
+100). §6.2 shows the same rise-and-fall in the retrieval metric itself.</p>
 
-<h3>6.2 · The retrieval metric that explains everything</h3>
+<h3>6.2 · Measuring retrieval quality directly</h3>
 <p>For every validation we log the full search trajectories, so we can measure retrieval quality directly:
 <b>evidence hit rate</b> — the fraction of questions where the gold answer string appears in the documents
 the model actually retrieved and read (the standard "answer recall" metric). It is causally upstream of
@@ -289,9 +286,8 @@ accuracy: with evidence on the table the model answers ~47% correctly; without, 
 <div class="fig figwrap" id="figRecall">
   <h4>Evidence hit rate over training</h4>
   <p class="cap">All three curves rise as the policy learns to write better queries (shared background
-  trend). The 10×-LR run is the only one that bends: best-in-class at step 40, then absolute decline while
-  the others keep climbing — the retriever kept moving past its sweet spot. An untrained model starts at
-  0.504 (marked at step 0).</p>
+  trend). The 10×-LR run is the only one that bends: best of the three at step 40, then declining in
+  absolute terms while the others keep climbing. An untrained model starts at 0.504 (marked at step 0).</p>
   <div id="chartRecall"></div>
   <details><summary>Data table</summary><div id="tblRecall"></div></details>
 </div>
@@ -300,42 +296,41 @@ accuracy: with evidence on the table the model answers ~47% correctly; without, 
 <div>
 <h3>6.3 · Question-level accounting, step 40</h3>
 <table>
-<tr><th class="l">Paired vs default-LR run</th><th class="r">questions</th></tr>
-<tr><td class="l">retrieval <b>fixed</b> by 10× retriever</td><td class="r">2,977</td></tr>
+<tr><th class="l">Question-by-question vs the default-LR run</th><th class="r">questions</th></tr>
+<tr><td class="l">retrieval <b>fixed</b> by the 10× retriever</td><td class="r">2,977</td></tr>
 <tr><td class="l">retrieval broken</td><td class="r">2,371</td></tr>
 <tr><td class="l"><b>net fixed</b></td><td class="r" style="color:var(--good)"><b>+606</b></td></tr>
-<tr><td class="l">net accuracy wins (McNemar)</td><td class="r" style="color:var(--good)"><b>+424</b> (p≈3·10⁻⁷)</td></tr>
+<tr><td class="l">net flipped to a correct answer (paired test)</td><td class="r" style="color:var(--good)"><b>+424</b> (p≈3·10⁻⁷)</td></tr>
 </table>
 </div>
 <div>
 <h3>&nbsp;&nbsp;&nbsp;&nbsp;… and step 100</h3>
 <table>
-<tr><th class="l">Paired vs default-LR run</th><th class="r">questions</th></tr>
-<tr><td class="l">retrieval fixed by 10× retriever</td><td class="r">2,049</td></tr>
+<tr><th class="l">Question-by-question vs the default-LR run</th><th class="r">questions</th></tr>
+<tr><td class="l">retrieval fixed by the 10× retriever</td><td class="r">2,049</td></tr>
 <tr><td class="l">retrieval <b>broken</b></td><td class="r">4,052</td></tr>
 <tr><td class="l"><b>net broken</b></td><td class="r" style="color:var(--bad)"><b>−2,003</b></td></tr>
-<tr><td class="l">net accuracy wins (McNemar)</td><td class="r" style="color:var(--bad)"><b>−1,539</b></td></tr>
+<tr><td class="l">net flipped to a wrong answer (paired test)</td><td class="r" style="color:var(--bad)"><b>−1,539</b></td></tr>
 </table>
 </div>
 </div>
 
-<p>Where the gains and losses live is equally diagnostic. On questions whose original retrieval had
-<i>failed</i> (19,409 of 51,713 — the retriever's opportunity space), the 10× run answers <b>+5.6 points
-better</b> even at step 100. The losses come entirely from questions the stock retriever already handled,
-which continued training progressively perturbs. Early on the first effect wins (+606 net); by step 100
-the second dominates (−2,003 net). The retriever's score distribution never collapsed — this is gradual
-ranking drift from too many large steps, i.e. classic over-training, not instability.</p>
+<p>Where the gains and losses live completes the picture. On questions whose original retrieval had
+<i>failed</i> (19,409 of 51,713 — the retriever's opportunity space), the 10× run still answers
+<b>+5.6 points better at step 100</b>. All of the losses come from questions the stock retriever already
+handled, which continued large-step training progressively perturbs. Early on the first effect wins
+(+606 net); by step 100 the second dominates (−2,003 net). The retriever never became unstable — this is
+gradual ranking drift from too many large steps, classic over-training.</p>
 
 <div class="fig figwrap" id="figDrift">
   <h4>How far the retriever moved — every checkpoint, every run</h4>
   <p class="cap">Direct measurement of every saved retriever snapshot (158 checkpoints, swept on CPU
   nodes): fraction of top-10 retrieval rankings changed vs the untrained retriever, on a fixed
   query/document set. The 10×-LR runs move immediately and keep moving; the diagnostic probe overlays its
-  production twin almost exactly (replication). Default-LR runs creep into single digits only by step 200,
-  with at most 1 of 32 top-1 documents ever changing — slow enough to be functionally frozen. The RL-only
-  10× run moves at ~⅓ the rate of the supervision-driven runs, consistent with its near-zero-information
-  gradient (§4 note). Movement ≠ improvement: per §6.2 the productive zone ends around step 40–60 —
-  beyond it, more movement is more damage.</p>
+  production twin almost exactly (independent replication). Default-LR runs creep into single digits only
+  by step 200, with at most 1 of 32 top-1 documents ever changing: slow enough to be functionally frozen.
+  The RL-only 10× run moves at about a third of the supervision-driven rate, consistent with its
+  near-zero-information gradient (§4 note). Movement is not improvement — §6.2 locates the productive zone.</p>
   <div id="chartDrift"></div>
   <details><summary>Data table</summary><div id="tblDrift"></div></details>
 </div>
@@ -347,8 +342,8 @@ almost exactly and its accuracy (0.3993) and hit rate (0.6112) lead all default-
 replication of the early-gain dynamics.</li>
 <li><b>RL-only at 10× LR</b> (λ=1): its retriever also moves (the optimizer normalizes even tiny gradients
 into full-size steps) but with ~3× less functional drift — consistent with a <b>random walk driven by a
-near-zero-information gradient</b>, exactly what the §4 structural finding predicts. Pre-registered
-prediction: its hit-rate curve should show no sweet spot, only slow degradation. Being verified as it runs.</li>
+near-zero-information gradient</b>, exactly what the §4 structural finding predicts. Pre-registered prediction: its hit-rate
+curve should show no productive phase, only slow degradation. Verification in progress.</li>
 </ul>
 
 <div class="note"><b>Bottom line of the stage.</b> The learning-rate window is now bracketed from both
@@ -403,11 +398,11 @@ million-row trajectory audits) runs on free CPU nodes, never on GPU budget.</p>
 <tr><td class="l">RL-only 10× (λ=1)</td><td class="l">tests the "RL term is a random walk" prediction</td><td class="l">running<span class="badge run">~30/200</span></td></tr>
 <tr><td class="l">158-checkpoint retriever sweep</td><td class="l">full drift curves for every run (feeds §6 figure)</td><td class="l">CPU nodes<span class="badge run">finishing</span></td></tr>
 </table>
-<p><b>Recommended next experiment</b> (cheap, fully specified by this stage's data): BRIDGE at 10×
-retriever LR with <b>early stopping of the retriever at its measured sweet spot (~step 50)</b>, letting the
-policy train to 200 on the improved, frozen retriever. Per the step-40/60 evidence this is the
-configuration most likely to hold its lead over the baseline across the full run. Alternatives if needed:
-LR decay schedule, or an intermediate LR (1–2e-4).</p>
+<p><b>Recommended next experiment:</b> BRIDGE at 10× retriever LR with <b>the retriever frozen at its
+measured optimum (~step 50)</b>, letting the policy train to 200 on the improved retriever. The frozen-point
+snapshots are already on disk, so this costs one ordinary run. Per the step-40/60 evidence it is the
+configuration most likely to hold its lead over the baseline across a full run. Fallbacks: a retriever LR
+decay schedule, or an intermediate LR (1–2e-4).</p>
 
 <!-- ============================ APPENDIX ============================ -->
 <h2>Appendix</h2>
