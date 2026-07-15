@@ -356,6 +356,15 @@ class BilevelEtaManager:
     def _trainable_eta_params(self) -> list[torch.nn.Parameter]:
         return [p for p in self.eta.parameters() if p.requires_grad]
 
+    def _step_eta_optimizer(self) -> None:
+        for name, param in self.eta.named_parameters():
+            if param.requires_grad and param.grad is not None and not torch.isfinite(param.grad).all():
+                raise FloatingPointError(f"non-finite eta gradient before optimizer step: {name}")
+        self.eta_optim.step()
+        for name, param in self.eta.named_parameters():
+            if param.requires_grad and not torch.isfinite(param).all():
+                raise FloatingPointError(f"non-finite eta parameter after optimizer step: {name}")
+
     def _loss_grad_norm(self, loss: torch.Tensor) -> torch.Tensor:
         grads = torch.autograd.grad(
             loss,
@@ -898,7 +907,7 @@ class BilevelEtaManager:
             cand_offset += chunk_cands
             event_offset += len(chunk)
 
-        self.eta_optim.step()
+        self._step_eta_optimizer()
         print(
             f"[bilevel_eta] chunked update done in {time.perf_counter() - update_start:.1f}s{self._peak_mem_note()}",
             flush=True,
@@ -978,7 +987,7 @@ class BilevelEtaManager:
             factor = float(chunk_weights.sum().clamp_min(1e-8) / weight_total)
             (factor * chunk_loss).backward()
             rl_loss_total += factor * float(chunk_loss.detach().cpu())
-        self.eta_optim.step()
+        self._step_eta_optimizer()
         print(
             f"[bilevel_eta] chunked rl-only update done in {time.perf_counter() - update_start:.1f}s{self._peak_mem_note()}",
             flush=True,
@@ -1094,7 +1103,7 @@ class BilevelEtaManager:
 
         self.eta_optim.zero_grad()
         eta_loss.backward()
-        self.eta_optim.step()
+        self._step_eta_optimizer()
 
         top1_logq_mean: float | None = None
         if self.post_update_eta_metrics:
@@ -1162,7 +1171,7 @@ class BilevelEtaManager:
 
         self.eta_optim.zero_grad()
         retriever_rl_loss.backward()
-        self.eta_optim.step()
+        self._step_eta_optimizer()
 
         top1_logq_mean: float | None = None
         if self.post_update_eta_metrics:

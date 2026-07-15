@@ -46,10 +46,15 @@ def apply_lora_paper_initialization(model: torch.nn.Module, init_std: float = 0.
 
 
 def set_lora_trainable_only(model: torch.nn.Module, trainable: bool = True) -> None:
-    """Freeze every parameter except LoRA adapter parameters."""
+    """Freeze the backbone and keep trainable LoRA weights in stable FP32."""
 
     for name, param in model.named_parameters():
-        param.requires_grad_("lora_" in name and trainable)
+        is_lora = "lora_" in name
+        if is_lora and trainable and param.dtype != torch.float32:
+            param.data = param.data.float()
+        if is_lora and not torch.isfinite(param).all():
+            raise FloatingPointError(f"non-finite LoRA adapter parameter: {name}")
+        param.requires_grad_(is_lora and trainable)
 
 
 class E5QueryEncoder(torch.nn.Module):
@@ -110,4 +115,3 @@ class E5QueryEncoder(torch.nn.Module):
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         self.model.save_pretrained(path)
-
