@@ -69,6 +69,9 @@ val_before_train=${VAL_BEFORE_TRAIN:-False}
 trainer_logger=${TRAINER_LOGGER:-["console","wandb"]}
 save_freq=${SAVE_FREQ:-50}
 test_freq=${TEST_FREQ:-50}
+checkpoint_retention_enabled=${CHECKPOINT_RETENTION_ENABLED:-false}
+checkpoint_retention_keep_best=${CHECKPOINT_RETENTION_KEEP_BEST:-2}
+checkpoint_retention_min_metrics=${CHECKPOINT_RETENTION_MIN_METRICS:-1}
 adapter_save_freq=${ADAPTER_SAVE_FREQ:-20}
 gpu_memory_utilization=${GPU_MEMORY_UTILIZATION:-0.6}
 actor_lr=${ACTOR_LR:-1e-6}
@@ -328,6 +331,9 @@ python -m verl_tool.bilevel_rag.trainer.main_ppo \
   trainer.test_freq=${test_freq} \
   trainer.default_local_dir="${default_local_dir}" \
   trainer.validation_data_dir="${validation_data_dir}" \
+  +bilevel_rag.checkpoint_retention_enabled=${checkpoint_retention_enabled} \
+  +bilevel_rag.checkpoint_retention_keep_best=${checkpoint_retention_keep_best} \
+  +bilevel_rag.checkpoint_retention_min_metrics=${checkpoint_retention_min_metrics} \
   "${ray_init_override}" \
   +bilevel_rag.retrieval_audit_dir="${retrieval_audit_dir}" \
   +bilevel_rag.retrieval_audit_freq=${retrieval_audit_freq} \

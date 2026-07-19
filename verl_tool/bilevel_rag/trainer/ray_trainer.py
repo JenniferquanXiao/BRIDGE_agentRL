@@ -401,6 +401,39 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             f.write(str(self.global_steps))
         os.replace(tmp_latest_path, latest_path)
 
+    def _apply_checkpoint_retention(self, val_metrics) -> dict[str, float]:
+        cfg = self.config.get("bilevel_rag", {})
+        if not bool(cfg.get("checkpoint_retention_enabled", False)):
+            return {}
+        try:
+            from verl_tool.bilevel_rag.trainer.checkpoint_retention import update_checkpoint_retention
+
+            result = update_checkpoint_retention(
+                self._checkpoint_root_dir(),
+                step=self.global_steps,
+                validation_metrics=val_metrics,
+                keep_best=int(cfg.get("checkpoint_retention_keep_best", 2)),
+                final_step=self.total_training_steps,
+                min_metrics=int(cfg.get("checkpoint_retention_min_metrics", 1)),
+            )
+        except Exception as exc:
+            print(f"Warning: checkpoint retention failed safely without deleting: {exc}", flush=True)
+            return {"checkpoint_retention/error": 1.0}
+        print(f"Checkpoint retention: {result}", flush=True)
+        metrics = {
+            "checkpoint_retention/verified": float(result["verified"]),
+            "checkpoint_retention/kept": float(len(result["kept_steps"])),
+            "checkpoint_retention/deleted": float(len(result["deleted_steps"])),
+        }
+        if result["score"] is not None:
+            name = (
+                "checkpoint_retention/mirage_choice_acc_macro"
+                if "choice_acc" in result["score_name"]
+                else "checkpoint_retention/qa_macro_score"
+            )
+            metrics[name] = float(result["score"])
+        return metrics
+
     def fit(self):
         logger = Tracking(
             project_name=self.config.trainer.project_name,
@@ -441,6 +474,7 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
             for batch_dict in self.train_dataloader:
                 metrics = {}
                 timing_raw = {}
+                val_metrics = None
 
                 with marked_timer("start_profile", timing_raw):
                     self._start_profiling(
@@ -603,6 +637,7 @@ class BilevelRayPPOTrainer(AgentRayPPOTrainer):
                         print("Force saving checkpoint: ESI instance expiration approaching.")
                     with marked_timer("save_checkpoint", timing_raw, color="green"):
                         self._save_checkpoint()
+                    metrics.update(self._apply_checkpoint_retention(val_metrics))
 
                 with marked_timer("stop_profile", timing_raw):
                     next_step_profile = (

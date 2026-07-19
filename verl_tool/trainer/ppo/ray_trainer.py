@@ -28,6 +28,7 @@ from .reward import compute_reward, compute_reward_async
 from verl_tool.workers.rollout.vllm_rollout.vllm_async_server import VerlToolvLLMHttpServer
 import verl.workers.rollout.vllm_rollout.vllm_async_server
 from .metric_util import compute_data_metrics, process_validation_metrics
+from .medical_qa_metrics import is_mirage_source, mirage_choice_accuracy
 verl.experimental.agent_loop.AgentLoopManager = AgentLoopManager
 verl.trainer.ppo.ray_trainer.compute_reward = compute_reward
 verl.trainer.ppo.ray_trainer.compute_reward_async = compute_reward_async
@@ -157,17 +158,28 @@ class AgentRayPPOTrainer(RayPPOTrainer):
 
             data_source_lst.append(test_batch.non_tensor_batch.get("data_source", ["unknown"] * reward_tensor.shape[0]))
 
+        data_sources = np.concatenate(data_source_lst, axis=0)
+        medical_choice_scores = [
+            mirage_choice_accuracy(output, prompt, ground_truth) if is_mirage_source(data_source) else None
+            for data_source, output, prompt, ground_truth in zip(
+                data_sources, sample_outputs, sample_inputs, sample_gts, strict=True
+            )
+        ]
+
         self._maybe_log_val_generations(inputs=sample_inputs, outputs=sample_outputs, scores=sample_scores)
 
         # dump generations
         val_data_dir = self.config.trainer.get("validation_data_dir", None)
         if val_data_dir:
+            dump_infos = dict(reward_extra_infos_dict)
+            if any(score is not None for score in medical_choice_scores):
+                dump_infos["choice_acc"] = medical_choice_scores
             self._dump_generations(
                 inputs=sample_inputs,
                 outputs=sample_outputs,
                 gts=sample_gts,
                 scores=sample_scores,
-                reward_extra_infos_dict=reward_extra_infos_dict,
+                reward_extra_infos_dict=dump_infos,
                 dump_path=val_data_dir,
             )
         if "tool_interact_info" in reward_extra_infos_dict:
@@ -181,17 +193,16 @@ class AgentRayPPOTrainer(RayPPOTrainer):
         for key_info, lst in reward_extra_infos_dict.items():
             assert len(lst) == 0 or len(lst) == len(sample_scores), f"{key_info}: {len(lst)=}, {len(sample_scores)=}"
 
-        data_sources = np.concatenate(data_source_lst, axis=0)
-
         data_src2var2metric2val = process_validation_metrics(data_sources, sample_uids, reward_extra_infos_dict)
         metric_dict = {}
         for data_source, var2metric2val in data_src2var2metric2val.items():
-            core_var = "acc" if "acc" in var2metric2val else "reward"
+            core_var = None if is_mirage_source(data_source) else ("acc" if "acc" in var2metric2val else "reward")
             for var_name, metric2val in var2metric2val.items():
                 n_max = max([int(name.split("@")[-1].split("/")[0]) for name in metric2val.keys()])
                 for metric_name, metric_val in metric2val.items():
                     if (
-                        (var_name == core_var)
+                        core_var is not None
+                        and (var_name == core_var)
                         and any(metric_name.startswith(pfx) for pfx in ["mean", "maj", "best"])
                         and (f"@{n_max}" in metric_name)
                     ):
@@ -200,6 +211,18 @@ class AgentRayPPOTrainer(RayPPOTrainer):
                         metric_sec = "val-aux"
                     pfx = f"{metric_sec}/{data_source}/{var_name}/{metric_name}"
                     metric_dict[pfx] = metric_val
+
+        medical_indices = [index for index, source in enumerate(data_sources) if is_mirage_source(source)]
+        if medical_indices:
+            choice_metrics = process_validation_metrics(
+                data_sources[medical_indices],
+                np.asarray(sample_uids, dtype=object)[medical_indices],
+                {"choice_acc": [medical_choice_scores[index] for index in medical_indices]},
+            )
+            for data_source, var2metric2val in choice_metrics.items():
+                for metric_name, metric_val in var2metric2val["choice_acc"].items():
+                    section = "val-core" if metric_name.startswith("mean@") else "val-aux"
+                    metric_dict[f"{section}/{data_source}/choice_acc/{metric_name}"] = metric_val
 
         if len(sample_turns) > 0:
             sample_turns = np.concatenate(sample_turns)
