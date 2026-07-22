@@ -64,6 +64,12 @@ details table{font-size:12px} details td,details th{padding:3px 9px;text-align:r
 .note{border-left:3px solid var(--sR0);background:color-mix(in srgb,var(--sR0) 6%,transparent);padding:10px 15px;border-radius:0 8px 8px 0;margin:14px 0;font-size:14px}
 .warn{border-left:3px solid var(--sXLR);background:color-mix(in srgb,var(--sXLR) 7%,transparent);padding:10px 15px;border-radius:0 8px 8px 0;margin:14px 0;font-size:14px}
 .defbox{background:var(--surface-1);border:1px dashed var(--axis);border-radius:10px;padding:10px 16px;margin:12px 0;font-size:13px;color:var(--text-secondary)}
+.case{background:var(--surface-1);border:1px solid var(--border);border-left:3px solid var(--sXLR);border-radius:8px;padding:11px 15px;margin:10px 0;font-size:13.5px}
+.case .hd{font-weight:600;margin-bottom:4px}
+.case .ln{margin:2px 0;color:var(--text-secondary)}
+.case .ln b{color:var(--text-primary);font-weight:600}
+.case .doc{margin:1px 0 1px 18px;font-size:12.5px;color:var(--text-muted)}
+.case .bad{color:var(--bad);font-weight:600} .case .good{color:var(--good);font-weight:600}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;background:color-mix(in srgb,var(--text-primary) 6%,transparent);border-radius:4px;padding:1px 5px}
 </style>
 </head>
@@ -200,8 +206,26 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;backgrou
 <h3>5.3 行为病理谱系全景稳定</h3>
 <p>六模式扫描（重复查询 / 证据被忽视 / 无证据蒙对 / 丢答案标签 / 零搜索 / 白搜二跳）在三个模型上的分布形状一致；"无证据蒙对"稳定在 4.4%（记忆兜底），"零搜索"为 0（检索习惯已被 RL 牢固建立）。</p>
 
-<h2 id="s6">6 · 真实案例集（给陈老师的素材）</h2>
-<p>已交付独立文档 <code>docs/reports/bridge_case_studies_20260718.md</code>（英文，配套 7/15 阶段报告）：四章、8 个精选真实轨迹，每条含原始问题、模型发出的搜索词、检回文档、最终回答。样例："Home Alone 2 里 Kevin 一家去了哪"——两臂搜索词一字不差，训练后的检索器把含 Florida 的剧情简介排进前三答对，原版检索器排回边角段落、模型瞎猜 Paris。四类案例分别对应阶段报告的四个论点（检索修复 / 过训练损坏 / 读瓶颈 / 白搜二跳），每条都有 §5 的统计分布背书，不是孤例。</p>
+<h2 id="s6">6 · 真实案例：坏模式长什么样</h2>
+<p>以下均为验证集轨迹原文（未经改写），每条对应 §5 的一类系统性模式。更多例子见文末打包文件。</p>
+
+<div class="case"><div class="hd">案例 1 ｜ 证据在眼前仍答错（真实阅读失败，占全部题 13%）</div>
+<div class="ln"><b>问题：</b>In which regions are most of Africa's petroleum and natural gas found?　<b>金标：</b>Nigeria</div>
+<div class="ln"><b>搜索：</b>"in which regions are most of africa petroleum and natural gas found"</div>
+<div class="doc">doc2《Natural resources of Africa》——原文明确写着 "<b>Sudan and Nigeria are two of…</b>"</div>
+<div class="ln"><b>回答：</b><span class="bad">North Africa ✗</span> —— 证据已检回、模型没读进去</div></div>
+
+<div class="case"><div class="hd">案例 2 ｜ 白搜第二跳（两跳题的 14–18%）</div>
+<div class="ln"><b>问题：</b>Who did Deion Sanders go in the Hall of Fame <b>as</b>?　<b>金标：</b>Cornerback（角卫位置）</div>
+<div class="ln"><b>搜索 1：</b>"who did deion sanders go in the hall of fame as" → 3 篇 Deion Sanders 词条</div>
+<div class="ln"><b>搜索 2：</b>"who was Deion Sanders inducted into the Hall of Fame as" → <b>同样 3 篇，仅换序</b></div>
+<div class="ln"><b>回答：</b><span class="bad">Pro Football Hall of Fame ✗</span> —— 第二跳零信息增益，最后还答非所问</div></div>
+
+<div class="case"><div class="hd">案例 3 ｜ 评分误杀（占"证据被忽视"池的 33%，EM 指标系统性低估 ~7pt）</div>
+<div class="ln"><b>问题：</b>Who got the first Nobel Prize in physics?　<b>金标：</b>Wilhelm <b>Conrad</b> Röntgen</div>
+<div class="ln"><b>回答：</b><span class="good">Wilhelm Röntgen</span>（语义完全正确）→ <span class="bad">EM 判 0 分</span>，只因少了中间名</div></div>
+
+<p>配套交付物两份：<b>精选案例集</b> <code>docs/reports/bridge_case_studies_20260718.md</code>（英文，四章 8 例配对轨迹——含检索修复/过训练损坏的两臂同题对照，如 "Home Alone 2" 一题两臂搜索词一字不差、仅因文档排序不同而一对一错）；<b>坏例大全包</b> <code>docs/reports/bridge_bad_case_pack_20260722.md</code>（三个模型 × 四类模式的批量原始轨迹，供逐条翻阅）。每条案例都有 §5 的统计分布背书，不是孤例。</p>
 
 <h2 id="s7">7 · 工程与事故：验证超时风暴</h2>
 <p><b>事故：</b>7/21 四个训练作业同秒开跑，各自的 51,713 题全量验证在相近墙钟时间对撞共享文件系统，检索工具超时率飙至 34–77%（正常 ~1%），R1/R2 的三个早期验证点作废。</p>
