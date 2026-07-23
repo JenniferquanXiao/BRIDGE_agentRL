@@ -4,3 +4,6 @@
 8229480|bridge14b_200|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_14b_formal200_nodef2_wandb.8229480.log
 8229546|adocR1|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_adocR1_nodef2_100_wandb.8229546.log
 8229547|adocR2|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_adocR2_nodef2_100_wandb.8229547.log
+8255150|adocS50|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/branch_adocS50.8255150.log
+8255152|adocS100|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/branch_adocS100.8255152.log
+8255155|adocR0_ext|/gs/bs/tga-digitaltwin/sasya/selective-agentRL/logs/bridge_search_r1_adocR0_ext200_nodef2_wandb.8255155.log
