@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,7 @@ def post_retriever_reload(
     adapter_path: str | Path,
     version: str,
     q_temperature: float,
-    timeout: int = 60,
+    timeout: int | None = None,
 ) -> None:
     """Tell the retriever server to hot-swap the eta adapter.
 
@@ -44,6 +45,7 @@ def post_retriever_reload(
     reload URL is head-node-local (127.0.0.1), so when the eta manager lives in
     a remote actor the file save happens there but this POST stays on the driver.
     """
+    timeout = int(os.getenv("ETA_RELOAD_TIMEOUT", "300")) if timeout is None else timeout
     response = requests.post(
         reload_url,
         json={

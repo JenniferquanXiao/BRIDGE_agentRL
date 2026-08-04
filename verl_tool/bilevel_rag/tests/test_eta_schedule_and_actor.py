@@ -176,5 +176,5 @@ def test_post_retriever_reload_payload(monkeypatch):
     )
     assert calls["url"] == "http://127.0.0.1:8002/reload_adapter"
     assert calls["json"] == {"adapter_path": "/runtime/eta_latest", "version": "global_step_12", "q_temperature": 0.4}
-    assert calls["timeout"] == 60
+    assert calls["timeout"] == 300
     assert calls["checked"] is True
