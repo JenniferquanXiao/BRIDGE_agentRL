@@ -28,9 +28,9 @@
   <a href="#citation">Citation</a>
 </p>
 
-**BRIDGE trains a language model and a retriever together as one search agent.** The language model learns when to search, how to refine a query and when to answer. The retriever learns which passages help that particular reasoner succeed.
+**BRIDGE jointly trains a language model (the reasoner) and a retriever as a single search agent.** The retriever learns to find evidence the reasoner can use at each step. The reasoner learns when it has enough evidence to answer and when to refine its query and search again.
 
-Consider a question about a brand advertised by the actor who plays Daryl in *Cherokee Rose*. The first search identifies **Norman Reedus**. That passage never names the brand, but it gives the agent the clue it needs for a second search, which reveals **Prada**. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
+For example, which company’s ads featured the actor who played Daryl in *Cherokee Rose*? The first passage identifies **Norman Reedus**. An early version of the agent stops there and guesses incorrectly. After further training, the reasoner uses his name to search for his advertising work and finds **Prada**. BRIDGE gives the retriever credit for finding the first clue because it enabled the successful follow-up search. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
 
 ## How BRIDGE works
 
