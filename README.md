@@ -1,18 +1,27 @@
+<h1 align="center">
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/bridge-icon.png" width="62" alt=""><img src="docs/bridge-wordmark.png" width="186" alt="BRIDGE"></a>
+</h1>
+
+<p align="center"><strong>Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</strong></p>
+
 <p align="center">
-  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/bridge-icon.png" width="15%" alt="">&nbsp;&nbsp;<img src="docs/bridge-wordmark.png" width="45%" alt="BRIDGE"></a>
+  Quan&nbsp;Xiao<sup>1</sup>, Mingda&nbsp;Liu<sup>2</sup>, Gaowen&nbsp;Liu<sup>3</sup>, Katsuki&nbsp;Fujisawa<sup>2</sup>, Tianyi&nbsp;Chen<sup>1</sup>
 </p>
 
-<h2 align="center">Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</h2>
-
 <p align="center">
-  Quan Xiao · Mingda Liu · Gaowen Liu · Katsuki Fujisawa · Tianyi Chen<br>
-  Cornell University · Institute of Science Tokyo · Cisco Research
+  <sup>1</sup>Cornell&nbsp;University &nbsp;&nbsp; <sup>2</sup>Institute&nbsp;of&nbsp;Science&nbsp;Tokyo &nbsp;&nbsp; <sup>3</sup>Cisco&nbsp;Research
 </p>
 
 <p align="center">
-  <a href="https://openreview.net/forum?id=qUEHP1ucAK"><strong>ICLR 2027</strong></a> &nbsp;·&nbsp;
-  <a href="https://jenniferquanxiao.github.io/BRIDGE/">Project website</a> &nbsp;·&nbsp;
-  <a href="https://arxiv.org/abs/2609.36505">arXiv</a> &nbsp;·&nbsp;
+  <a href="https://arxiv.org/abs/2609.36505"><img src="docs/badges/arxiv.svg" height="20" alt="arXiv 2609.36505"></a>
+  <a href="https://openreview.net/forum?id=qUEHP1ucAK"><img src="docs/badges/openreview.svg" height="20" alt="OpenReview ICLR 2027"></a>
+  <a href="https://huggingface.co/papers/2609.36505"><img src="docs/badges/hf.svg" height="20" alt="Hugging Face Paper"></a>
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/badges/site.svg" height="20" alt="BRIDGE website"></a>
+  <a href="#quick-start"><img src="docs/badges/python.svg" height="20" alt="Python 3.11"></a>
+</p>
+
+<p align="center">
+  <a href="#how-bridge-works">Method</a> &nbsp;·&nbsp;
   <a href="#results">Results</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
@@ -27,11 +36,22 @@ Consider a question about a brand advertised by the actor who plays Daryl in *Ch
 
 When a search agent gets an answer wrong, the final reward alone cannot tell us whether the agent reasoned poorly or lacked evidence. Training only the language model leaves the retriever without feedback about its choices.
 
-BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tailored to its current policy. A memory-efficient first-order approximation tracks a single retriever state as the policy changes. On a joint training step, the two updates share the same search trajectories.
+BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tailored to its current policy. A memory-efficient first-order approximation tracks a single retriever state as the policy changes.
 
-<p align="center">
-  <a href="docs/bridge-overview.png"><img src="docs/bridge-overview.png" width="94%" alt="The language model issues queries and reads passages. The final answer reward trains both the language model and the retriever, while the RAG objective also trains the retriever."></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle">
+      <a href="docs/bridge-overview.png"><img src="docs/bridge-overview.png" width="100%" alt="The final answer reward trains the language model and retriever. The RAG objective also trains the retriever’s query adapter."></a>
+    </td>
+    <td width="50%" align="center" valign="middle">
+      <a href="docs/bilevel-formulation.png"><img src="docs/bilevel-formulation.png" width="100%" alt="The retriever learns to favor passages that help the reasoner identify King Wu of Zhou as the founding monarch of the Zhou dynasty."></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/bridge-overview.png"><strong>(a) BRIDGE framework.</strong></a> The same rollouts train the retriever first and the reasoner second.</td>
+    <td width="50%" valign="top"><a href="docs/bilevel-formulation.png"><strong>(b) Bilevel optimization.</strong></a> The lower-level RAG objective defines the retriever for the upper-level RL objective.</td>
+  </tr>
+</table>
 
 1. **Update the retriever.** The final answer reward (RL) gives credit to evidence that enabled a successful search. The likelihood that the reasoner assigns to the reference answer given each passage (RAG) helps distinguish useful passages even when the agent answers incorrectly. A LoRA adapter updates how E5 encodes queries, so the passage vectors and FAISS index stay fixed.
 2. **Update the reasoner.** GRPO uses the final answer reward to train the language model on the reasoning, queries and answers it generated. Retrieved text is masked from this update.
