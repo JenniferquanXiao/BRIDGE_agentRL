@@ -2,7 +2,7 @@
   <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/bridge-icon.png" width="62" alt=""><img src="docs/bridge-wordmark.png" width="186" alt="BRIDGE"></a>
 </h1>
 
-<p align="center"><strong>Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</strong></p>
+<h2 align="center">Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</h2>
 
 <p align="center">
   Quan&nbsp;Xiao<sup>1</sup>, Mingda&nbsp;Liu<sup>2</sup>, Gaowen&nbsp;Liu<sup>3</sup>, Katsuki&nbsp;Fujisawa<sup>2</sup>, Tianyi&nbsp;Chen<sup>1</sup>
@@ -28,7 +28,7 @@
   <a href="#citation">Citation</a>
 </p>
 
-**BRIDGE jointly trains a language model (the reasoner) and a retriever as a single search agent.** The retriever learns to find evidence the reasoner can use at each step. The reasoner learns when it has enough evidence to answer and when to refine its query and search again.
+**BRIDGE jointly trains a language model (the reasoner) and a retriever as a single search agent.** The retriever learns which passages best support the reasoner at each step. The reasoner learns when to search, how to turn a new clue into a more precise query, and when it has enough evidence to answer.
 
 For example, which company’s ads featured the actor who played Daryl in *Cherokee Rose*? The first passage identifies **Norman Reedus**. An early version of the agent stops there and guesses incorrectly. After further training, the reasoner uses his name to search for his advertising work and finds **Prada**. BRIDGE gives the retriever credit for finding the first clue because it enabled the successful follow-up search. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
 
