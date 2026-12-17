@@ -1,0 +1,208 @@
+<p align="center">
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/bridge-icon.png" width="15%" alt="">&nbsp;&nbsp;<img src="docs/bridge-wordmark.png" width="45%" alt="BRIDGE"></a>
+</p>
+
+<h2 align="center">Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</h2>
+
+<p align="center">
+  Quan Xiao · Mingda Liu · Gaowen Liu · Katsuki Fujisawa · Tianyi Chen<br>
+  Cornell University · Institute of Science Tokyo · Cisco Research
+</p>
+
+<p align="center">
+  <a href="https://openreview.net/forum?id=qUEHP1ucAK"><strong>ICLR 2027</strong></a> &nbsp;·&nbsp;
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/">Project website</a> &nbsp;·&nbsp;
+  <a href="https://arxiv.org/abs/2609.36505">arXiv</a> &nbsp;·&nbsp;
+  <a href="#results">Results</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
+  <a href="#citation">Citation</a>
+</p>
+
+**BRIDGE trains a language model and a retriever together as one search agent.** The language model learns when to search, how to refine a query and when to answer. The retriever learns which passages help that particular reasoner succeed.
+
+Consider a question about a brand advertised by the actor who plays Daryl in *Cherokee Rose*. The first search identifies **Norman Reedus**. That passage never names the brand, but it gives the agent the clue it needs for a second search, which reveals **Prada**. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
+
+## How BRIDGE works
+
+When a search agent gets an answer wrong, the final reward alone cannot tell us whether the agent reasoned poorly or lacked evidence. Training only the language model leaves the retriever without feedback about its choices.
+
+BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tailored to its current policy. A memory-efficient first-order approximation tracks a single retriever state as the policy changes. On a joint training step, the two updates share the same search trajectories.
+
+<p align="center">
+  <a href="docs/bridge-overview.png"><img src="docs/bridge-overview.png" width="94%" alt="The language model issues queries and reads passages. The final answer reward trains both the language model and the retriever, while the RAG objective also trains the retriever."></a>
+</p>
+
+1. **Update the retriever.** The final answer reward (RL) gives credit to evidence that enabled a successful search. The likelihood that the reasoner assigns to the reference answer given each passage (RAG) helps distinguish useful passages even when the agent answers incorrectly. A LoRA adapter updates how E5 encodes queries, so the passage vectors and FAISS index stay fixed.
+2. **Update the reasoner.** GRPO uses the final answer reward to train the language model on the reasoning, queries and answers it generated. Retrieved text is masked from this update.
+
+Compared with the two-state estimator, BRIDGE reduced mean peak memory by **49.7%** and time by **55.8%** per retriever update in the [paper’s cost comparison](https://arxiv.org/html/2609.36505v1#S2.F2). See [Algorithm 1](https://arxiv.org/html/2609.36505v1#alg1) and the [loss landscape analysis](visualization/loss_landscape/) for the update order and approximation.
+
+## Results
+
+We train on Natural Questions (NQ) and HotpotQA and evaluate on **51,713 questions across seven open-domain benchmarks**. Scores are exact match (EM) in percent. Overall EM weights all seven datasets equally. Multi-hop EM averages HotpotQA, 2WikiMultiHopQA, MuSiQue and Bamboogle.
+
+| BRIDGE with E5-base-v2 | Overall EM | Multi-hop EM |
+| --- | ---: | ---: |
+| Qwen2.5-3B Base | 40.3 | 31.3 |
+| Qwen2.5-3B Instruct | 41.5 | 34.5 |
+| Qwen2.5-7B Base | **48.2** | **43.2** |
+
+These are the reported results from [Table 6](https://arxiv.org/html/2609.36505v1#A2.T6) and the [project website](https://jenniferquanxiao.github.io/BRIDGE/#results). In the [main comparison](https://arxiv.org/html/2609.36505v1#S3.T1), BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and **2.3 points with 7B Base**.
+
+<details>
+<summary>Exact match by dataset</summary>
+
+| Qwen2.5 | NQ | TriviaQA | PopQA | HotpotQA | 2Wiki | MuSiQue | Bamboogle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3B Base | 47.3 | 63.4 | 46.0 | 40.2 | 40.1 | 14.3 | 30.4 |
+| 3B Instruct | 46.3 | 61.6 | 44.7 | 42.3 | 41.4 | 16.8 | 37.6 |
+| 7B Base | 50.1 | 66.3 | 48.4 | 48.9 | 49.9 | 22.7 | 51.2 |
+
+</details>
+
+## Quick start
+
+### Install on one eight-GPU node
+
+Use Linux x86-64, Python 3.11, a CUDA 12.6 toolchain and eight BF16-capable NVIDIA GPUs. Plan for about 300 GB of shared assets, host RAM for the index and optimizer offload, and space for ten full checkpoints per run. A 7B run with validation outputs can exceed 1 TB.
+
+Run the following commands from the repository root.
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip wheel
+python -m pip install -r requirements.txt
+python -m pip install flash-attn==2.7.4.post1 --no-build-isolation
+python -m pip check
+python - <<'PY'
+import torch, faiss, flash_attn, vllm, verl
+assert torch.cuda.device_count() == faiss.get_num_gpus() == 8
+print("Eight GPUs visible to both PyTorch and FAISS.")
+PY
+```
+
+<details>
+<summary>Environment options and CPU tests</summary>
+
+- The [requirements](requirements.txt) pin the upstream verl revision. If [GPU FAISS](https://github.com/facebookresearch/faiss/blob/main/INSTALL.md) needs a separate environment, install CPU FAISS in the trainer environment and point `BRIDGE_RETRIEVER_PYTHON` to the interpreter with GPU FAISS, PyTorch, Transformers, PEFT, datasets, FastAPI and Uvicorn. In that setup, check PyTorch and GPU FAISS in their respective environments.
+- Set `CUDA_VISIBLE_DEVICES` to eight distinct GPU IDs to choose their order.
+- To run the CPU tests after installation, use `python -m pip install pytest` followed by `python -m pytest -q tests`.
+
+</details>
+
+### Prepare the data
+
+The commands below use 3B Instruct. To change the default `./assets` and `./runs` directories, set `BRIDGE_ASSETS` and `BRIDGE_RUNS` before starting. Keep those settings when resuming and adjust the example paths accordingly.
+
+```bash
+python scripts/prepare.py 3b-instruct --dry-run
+python scripts/prepare.py 3b-instruct
+```
+
+The [preparation script](scripts/prepare.py) downloads [pinned model and data revisions](configs/assets.json), assembles and verifies the Wikipedia corpus and E5 FAISS index, and prepares 169,615 training examples and the evaluation suite. It also writes memory-mapped passage vectors for BRIDGE. For VT-Search alone, add `--frozen-only` to skip that copy.
+
+To prepare all three models together, run `python scripts/prepare.py 3b-base 3b-instruct 7b-base`. They share the data and index.
+
+### Test training and checkpoint recovery
+
+Inspect the launch plan, train for one step, then restore the checkpoint and advance to step two. This test uses the real index, two evaluation questions per dataset and a retriever update at each step.
+
+```bash
+python scripts/train.py bridge-3b-instruct --dry-run
+python scripts/train.py bridge-3b-instruct --smoke
+python scripts/train.py bridge-3b-instruct --smoke --resume --steps 2
+python scripts/score.py --smoke runs/bridge-3b-instruct-smoke/validation/2.jsonl
+```
+
+## Experiments
+
+The examples use the pretrained weights from [Qwen2.5-3B Base](https://huggingface.co/Qwen/Qwen2.5-3B), [3B Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) or [7B Base](https://huggingface.co/Qwen/Qwen2.5-7B) with [E5-base-v2](https://huggingface.co/intfloat/e5-base-v2).
+
+**BRIDGE** trains both components. **VT-Search** trains the reasoner with a frozen E5 retriever. Choose one command at a time. Each starts a fresh run from the selected Qwen2.5 weights in its own directory, separate from the smoke test.
+
+| Qwen2.5 | BRIDGE | VT-Search |
+| --- | --- | --- |
+| 3B Base | `python scripts/train.py bridge-3b-base` | `python scripts/train.py vt-search-3b-base` |
+| 3B Instruct | `python scripts/train.py bridge-3b-instruct` | `python scripts/train.py vt-search-3b-instruct` |
+| 7B Base | `python scripts/train.py bridge-7b-base` | `python scripts/train.py vt-search-7b-base` |
+
+The [launcher](scripts/train.py) starts the local services and stops them on exit. BRIDGE assigns four GPUs to the reasoner, one to retriever training and three to FAISS. VT-Search assigns four to the reasoner and four to FAISS.
+
+<details>
+<summary>Training settings and retriever schedule</summary>
+
+| Setting | Value |
+| --- | --- |
+| Policy training | 250 steps, 512 questions per batch, 8 rollouts per question, data seed 42 |
+| Search budget | Up to 2 searches per rollout, 3 passages shown per search |
+| Learning rates | Reasoner `1e-6`, retriever `1e-5` |
+| BRIDGE retriever | E5-base-v2 with rank-16 LoRA, 0.8 RL and 0.2 RAG |
+| Evaluation | At initialization and every 25 steps, validation batch size 64 |
+
+The internal candidate pool changes during BRIDGE training. The reasoner still sees only three passages per search.
+
+| Policy steps | Candidates for retriever training | Update the retriever on steps divisible by |
+| --- | ---: | ---: |
+| 1–25 | 10 | 2 |
+| 26–100 | 10 | 4 |
+| 101–150 | 20 | 8 |
+| 151–250 | 40 | 8 |
+
+See [Appendix B.1](https://arxiv.org/html/2609.36505v1#A2.SS1) for the training setup. The short names `3b` and `7b` select 3B Instruct and 7B Base respectively.
+
+</details>
+
+## Resume and evaluate
+
+Each run stores its launch settings in `plan.json` and `overrides.json`. Inspect progress in a second terminal with `tail -f runs/bridge-3b-instruct/trainer.log`.
+
+**Resume an interrupted run** by repeating its command with `--resume`. If you used `--name`, supply the same name again. The launcher restores the latest checkpoint, skips the initial evaluation and continues toward the total number of steps. A new `--steps` value includes the steps already completed.
+
+```bash
+python scripts/train.py bridge-3b-instruct --resume
+```
+
+Keep the full `theta/global_step_N/` directory. It contains the reasoner, optimizer and data-loader state. BRIDGE also needs the matching retriever adapter and optimizer in `bilevel_eta/` inside that directory.
+
+**Score saved predictions on CPU** without generating new answers.
+
+```bash
+python scripts/score.py runs/bridge-3b-instruct/validation/*.jsonl
+```
+
+The [scorer](scripts/score.py) takes the last complete `<answer>...</answer>`, normalizes it and checks it against all accepted answers. Missing answers score zero. It verifies the dataset counts before reporting per-dataset EM, `multi_hop` and `macro`.
+
+**Generate fresh predictions** from a saved step on eight GPUs. The launcher writes the results to a separate directory.
+
+```bash
+python scripts/train.py bridge-3b-instruct --eval-step 225
+python scripts/score.py runs/bridge-3b-instruct/eval-step-225/validation/225.jsonl
+```
+
+## Code guide
+
+- [Bilevel training](bridge/trainer/bilevel.py) coordinates updates and paired checkpoints.
+- [Retriever updates](bridge/eta/updater.py) and [losses](bridge/rag/losses.py) implement retrieval credit assignment.
+- [Search loop](bridge/agent_loop/verltool_agent_loop.py) connects the reasoner to the [retrieval service](bridge/retrieval/server.py).
+- [Loss landscapes](visualization/loss_landscape/) use policy and retriever checkpoints to visualize the training objectives.
+
+## Citation
+
+If you find BRIDGE useful or use it in your research, please cite our paper.
+
+```bibtex
+@inproceedings{xiao2027bridge,
+  title = {{BRIDGE}: Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning},
+  author = {Quan Xiao and Mingda Liu and Gaowen Liu and Katsuki Fujisawa and Tianyi Chen},
+  booktitle = {International Conference on Learning Representations},
+  year = {2027}
+}
+```
+
+## Acknowledgments and licenses
+
+BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). We use the public [Search-R1](https://github.com/PeterGriffinJin/Search-R1) QA and retrieval assets.
+
+See the [MIT license](LICENSE) and [Apache 2.0 license](licenses/Apache-2.0.txt) for the respective code. The pretrained models, datasets and index remain subject to their providers’ terms. The preparation script downloads these inputs separately.

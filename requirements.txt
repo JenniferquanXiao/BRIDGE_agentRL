@@ -1,0 +1,27 @@
+# Single-node Linux x86-64, Python 3.11, CUDA 12.6. Install FlashAttention last.
+verl @ https://github.com/verl-project/verl/archive/4bf4bd32d049be648867ade8c72ee3f5c27ebfcf.tar.gz#sha256=be6a291f9b4a3070fa0733f007e7d64918cf2382974757bcfa472df4783854b3
+torch==2.7.1
+vllm==0.10.0
+transformers==4.53.2
+peft==0.15.2
+accelerate==1.9.0
+ray[default]==2.43.0
+hydra-core==1.3.2
+tensordict==0.8.3
+torchdata==0.11.0
+faiss-gpu==1.16.1
+numpy==1.26.4
+pyarrow==20.0.0
+pandas>=2,<3
+datasets==3.5.0
+huggingface-hub>=0.34,<1
+fastapi>=0.115,<1
+uvicorn>=0.30
+aiohttp>=3.10
+httpx>=0.27
+requests>=2.31
+cachetools
+regex
+safetensors
+ninja
+setuptools>=77.0.3,<80
