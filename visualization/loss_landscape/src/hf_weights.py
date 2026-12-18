@@ -62,12 +62,18 @@ def apply_linear_theta_axis(
             center_tensor = center.get(name)
             base_tensor = base.get(name)
             target_tensor = target.get(name)
-            if center_tensor.shape != param.shape or base_tensor.shape != param.shape or target_tensor.shape != param.shape:
+            if (
+                center_tensor.shape != param.shape
+                or base_tensor.shape != param.shape
+                or target_tensor.shape != param.shape
+            ):
                 if strict:
                     raise ValueError(f"Shape mismatch for theta axis tensor: {name}")
                 skipped += 1
                 continue
-            updated = center_tensor.float().add((target_tensor.float() - base_tensor.float()), alpha=float(alpha))
+            updated = center_tensor.float().add(
+                (target_tensor.float() - base_tensor.float()), alpha=float(alpha)
+            )
             param.copy_(updated.to(device=param.device, dtype=param.dtype))
             applied += 1
     return {"applied": applied, "skipped": skipped}

@@ -30,7 +30,9 @@ def dense_adapter_state(
     return dense
 
 
-def adapter_template_state(model_state: dict[str, torch.Tensor], reference_keys: list[str]) -> dict[str, torch.Tensor]:
+def adapter_template_state(
+    model_state: dict[str, torch.Tensor], reference_keys: list[str]
+) -> dict[str, torch.Tensor]:
     return {key: model_state[key].detach().cpu().float().clone() for key in reference_keys}
 
 
@@ -57,7 +59,9 @@ def load_eta_trajectory(
     states = []
     for step, path in checkpoint_eta_paths(config):
         steps.append(step)
-        states.append(dense_adapter_state(load_adapter_state(path, reference_keys), reference_keys, template_state))
+        states.append(
+            dense_adapter_state(load_adapter_state(path, reference_keys), reference_keys, template_state)
+        )
     return steps, states
 
 
@@ -74,14 +78,18 @@ def _unflatten_vector(
     cursor = 0
     for key in reference_keys:
         numel = template_state[key].numel()
-        out[key] = vector[cursor : cursor + numel].reshape_as(template_state[key]).detach().cpu().float().clone()
+        out[key] = (
+            vector[cursor : cursor + numel].reshape_as(template_state[key]).detach().cpu().float().clone()
+        )
         cursor += numel
     if cursor != vector.numel():
         raise ValueError("Vector length does not match adapter template")
     return out
 
 
-def _trajectory_tensor_norms(states: list[dict[str, torch.Tensor]], reference_keys: list[str]) -> dict[str, float]:
+def _trajectory_tensor_norms(
+    states: list[dict[str, torch.Tensor]], reference_keys: list[str]
+) -> dict[str, float]:
     norms: dict[str, float] = {}
     for key in reference_keys:
         values = torch.tensor([float(state[key].norm().item()) for state in states], dtype=torch.float32)
@@ -89,7 +97,9 @@ def _trajectory_tensor_norms(states: list[dict[str, torch.Tensor]], reference_ke
     return norms
 
 
-def _center_tensor_norms(center_state: dict[str, torch.Tensor], reference_keys: list[str]) -> dict[str, float]:
+def _center_tensor_norms(
+    center_state: dict[str, torch.Tensor], reference_keys: list[str]
+) -> dict[str, float]:
     return {key: float(center_state[key].norm().item()) for key in reference_keys}
 
 
@@ -213,10 +223,11 @@ def build_eta_directions(
         elif name.startswith("update"):
             start_step, end_step = _parse_update_name(name, steps)
             if start_step not in step_to_state or end_step not in step_to_state:
-                raise KeyError(f"Update direction {raw_name} requires steps {start_step} and {end_step}; have {steps}")
+                raise KeyError(
+                    f"Update direction {raw_name} requires steps {start_step} and {end_step}; have {steps}"
+                )
             raw_state = {
-                key: step_to_state[end_step][key] - step_to_state[start_step][key]
-                for key in reference_keys
+                key: step_to_state[end_step][key] - step_to_state[start_step][key] for key in reference_keys
             }
             state, norm_meta = _normalize_direction(
                 raw_state,

@@ -4,10 +4,10 @@ import json
 import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-from verl_tool.bilevel_rag.rag.events import BilevelEvent, truncate_bilevel_events
-from verl_tool.bilevel_rag.retrieval.metadata import content_from_doc
+from bridge.rag.events import BilevelEvent, truncate_bilevel_events
+from bridge.retrieval.metadata import content_from_doc
 
 
 @dataclass(frozen=True)
@@ -132,6 +132,7 @@ def load_validation_examples(
     path = _validation_path(config, step)
     if not path.exists():
         raise FileNotFoundError(f"Validation dump file not found: {path}")
+
     def parse(row: dict[str, Any]) -> ValidationExample:
         return ValidationExample(
             input_text=str(row.get("input", "")),
@@ -197,7 +198,7 @@ def _load_corpus_docs_by_index(corpus_path: str, indices: list[int]) -> tuple[di
 def hydrate_event_docs_from_corpus(events: list[BilevelEvent], corpus_path: str) -> dict[str, Any]:
     """Replace audit-truncated candidate text with full corpus text by FAISS index.
 
-    The Search-R1 corpus file here is tar-wrapped JSONL and may contain malformed
+    The VT-Search corpus file here is tar-wrapped JSONL and may contain malformed
     rows that break Arrow/datasets ingestion. We only parse requested line numbers,
     matching the retrieval server's `corpus[int(faiss_index)]` behavior.
     """
@@ -222,7 +223,9 @@ def hydrate_event_docs_from_corpus(events: list[BilevelEvent], corpus_path: str)
     }
 
 
-def write_subset_manifest(path: Path, *, events_meta: dict[str, Any], validation_meta: dict[str, Any]) -> None:
+def write_subset_manifest(
+    path: Path, *, events_meta: dict[str, Any], validation_meta: dict[str, Any]
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         json.dump({"events": events_meta, "validation": validation_meta}, f, indent=2, sort_keys=True)

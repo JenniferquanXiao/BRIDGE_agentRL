@@ -1,0 +1,84 @@
+{
+  "type": "object",
+  "properties": {
+    "final_answer_valid": {
+      "type": "boolean"
+    },
+    "reference_relation": {
+      "type": "string",
+      "enum": [
+        "equivalent",
+        "not_equivalent",
+        "uncertain"
+      ]
+    },
+    "suspected_misleading": {
+      "type": "boolean"
+    },
+    "adoption_links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cue_type": {
+            "type": "string",
+            "enum": [
+              "wrong_entity",
+              "contradictory_claim",
+              "false_cue"
+            ]
+          },
+          "evidence_quote": {
+            "type": "object",
+            "properties": {
+              "span_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "span_id"
+            ],
+            "additionalProperties": false
+          },
+          "policy_quote": {
+            "type": "object",
+            "properties": {
+              "span_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "span_id"
+            ],
+            "additionalProperties": false
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cue_type",
+          "evidence_quote",
+          "policy_quote",
+          "explanation"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "attribution_uncertain": {
+      "type": "boolean"
+    },
+    "uncertainty_reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "final_answer_valid",
+    "reference_relation",
+    "suspected_misleading",
+    "adoption_links",
+    "attribution_uncertain",
+    "uncertainty_reason"
+  ],
+  "additionalProperties": false
+}

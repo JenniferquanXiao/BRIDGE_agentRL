@@ -1,161 +1,271 @@
-# Verl-Tool
+<h1 align="center">
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/bridge-icon.png" width="62" alt=""><img src="docs/bridge-wordmark.png" width="186" alt="BRIDGE"></a>
+</h1>
+
+<h2 align="center">Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning</h2>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/imgs/logo.png">
-    <img alt="VerlTool" src="assets/imgs/logo.png" width=20%>
-  </picture>
+  Quan&nbsp;Xiao<sup>1</sup>, Mingda&nbsp;Liu<sup>2</sup>, Gaowen&nbsp;Liu<sup>3</sup>, Katsuki&nbsp;Fujisawa<sup>2</sup>, Tianyi&nbsp;Chen<sup>1</sup>
 </p>
-
-<h3 align="center">
-VerlTool: A unified and easy-to-extend tool-agent training framework based on verl.
-</h3>
 
 <p align="center">
-| 
-<a href="https://arxiv.org/abs/2509.01055"><b>Paper</b></a> |
-<a href="https://github.com/TIGER-AI-Lab/verl-tool/blob/main/assets/docs/install.md"><b>Quick Start</b></a> |
-  <a href="https://github.com/TIGER-AI-Lab/verl-tool/tree/main/examples/train"><b>Training Recipes</b></a> |
-  <a href="https://deepwiki.com/TIGER-AI-Lab/verl-tool"><b>DeepWiki</b></a> |
-  <a href="assets/imgs/wechat_group.jpg"><b>WeChat Group</b></a> |
-  <a href="https://discord.gg/kZggJmaz"><b>Discord</b></a>
-|
+  <sup>1</sup>Cornell&nbsp;University &nbsp;&nbsp; <sup>2</sup>Institute&nbsp;of&nbsp;Science&nbsp;Tokyo &nbsp;&nbsp; <sup>3</sup>Cisco&nbsp;Research
 </p>
 
----
+<p align="center">
+  <a href="https://arxiv.org/abs/2609.36505"><img src="docs/badges/arxiv.svg" height="20" alt="arXiv 2609.36505"></a>
+  <a href="https://openreview.net/forum?id=qUEHP1ucAK"><img src="docs/badges/openreview.svg" height="20" alt="OpenReview ICLR 2027"></a>
+  <a href="https://huggingface.co/papers/2609.36505"><img src="docs/badges/hf.svg" height="20" alt="Hugging Face Paper"></a>
+  <a href="https://huggingface.co/quanx1808/BRIDGE-3B"><img src="docs/badges/checkpoints.svg" height="20" alt="Hugging Face Checkpoints"></a>
+  <a href="https://jenniferquanxiao.github.io/BRIDGE/"><img src="docs/badges/site.svg" height="20" alt="BRIDGE website"></a>
+  <a href="#quick-start"><img src="docs/badges/python.svg" height="20" alt="Python 3.11"></a>
+</p>
 
+<p align="center">
+  <a href="#how-bridge-works">Method</a> &nbsp;·&nbsp;
+  <a href="#results">Results</a> &nbsp;·&nbsp;
+  <a href="#evaluation-toolkit">Evaluation toolkit</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
+  <a href="#repository-layout">Repository layout</a> &nbsp;·&nbsp;
+  <a href="#citation">Citation</a>
+</p>
 
+**BRIDGE jointly trains a language model (the reasoner) and a retriever as a single search agent.** The retriever learns which passages best support the reasoner at each step. The reasoner learns when to search, how to turn a new clue into a more precise query, and when it has enough evidence to answer.
 
-## News
-+ [2026/03/01] 🏆 Our paper has been accepted by [**ICLR 2026 Lifelong Agents Workshop**](https://lifelongagent.github.io/)!
-+ [2025/11/10] VerlTool has re-organized its codebase to improve modularity and maintainability, supporting to the latest verl (`0.6.0`) and vllm (`0.11.0`) versions. Please refer to the [verl-tool v0.6.0.dev Upgrade Notes](/assets/docs/updates/verltool_v0.6.0_upgrade.md) for more details.
-+ [2025/09/02] VerlTool's tech report is out! See on [Hugging Face Daily Paper](https://huggingface.co/papers/2509.01055)!
-+ [2025/06/30] We reproduce Search-R1 with even higher performance on the same benchmarks! See [PR](https://github.com/TIGER-AI-Lab/verl-tool/pull/71) and training [README](examples/train/search_r1/README.md) for more details.
-+ [2025/06/28] We support NL2SQL tool RL training. See NL2SQL [README](https://github.com/TIGER-AI-Lab/verl-tool/tree/main/examples/train/skysql) for more details.
-+ [2025/06/26] We support DAPO recipe training. See [DAPO.md](./assets/docs/DAPO.md) for more details.
-+ [2025/06/18] VerlTool now officially supports Trajectory-Level asynchronous, speeding up the rollout generation with tool calling by at least 2x! see [asyncRL.md](./assets/docs/asyncRL.md) for more details.
-+ [2025/06/16] We have updated the verl submodule to the latest version (06/16) and modified some code to adapt to the new version.
-+ [2025/06/13] We integrated [DeepWiki](https://deepwiki.com/TIGER-AI-Lab/verl-tool) for Verl-Tool. Feel free to browse the AI-generated docs and chat with Verl-tool codes.
-+ [2025/06/06] We have updated a detailed design overview in the README, including how to add new tools, how to use the tool server, and how to train your own models with verl-tool.
-+ [2025/05/31] We released the Verl-tool training/evaluation code with ToRL training as an initial example (see [X post](https://x.com/DongfuJiang/status/1929198238017720379)). We are working on the paper and will release it very soon.
+For example, which company’s ads featured the actor who played Daryl in *Cherokee Rose*? The first passage identifies **Norman Reedus**. An early version of the agent stops there and guesses incorrectly. After further training, the reasoner uses his name to search for his advertising work and finds **Prada**. BRIDGE gives the retriever credit for finding the first clue because it enabled the successful follow-up search. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
 
-## Features
+## How BRIDGE works
 
-- 🔧 **Complete decoupling of actor rollout and environment interaction** - We use verl as a submodule to benefit from ongoing verl repository updates. All tool calling is integrated via a unified API, allowing you to easily add new tools by simply adding a Python file and testing independently.
-- 🌍 **Tool-as-environment paradigm** - Each tool interaction can modify the environment state. We store and reload environment states for each trajectory.
-- ⚡ **Native RL framework for tool-calling agents** - verl-tool natively supports multi-turn interactive loops between agents and their tool environments.
-- 📊 **User-friendly evaluation suite** - Launch your trained model with OpenAI API alongside the tool server. Simply send questions and get final outputs with all interactions handled internally. See [benchmarks](benchmarks).
+When a search agent gets an answer wrong, the final reward alone cannot tell us whether the agent reasoned poorly or lacked evidence. Training only the language model leaves the retriever without feedback about its choices.
 
-![Verl-Tool Architecture](assets/imgs/verl_tool_architecture.png)
-
-## 📚 Contents Link
-- 📖 [Installation Guide](./assets/docs/install.md)
-- ⚡ [Synchronous Rollout Design](./assets/docs/sync_design.md)
-- 🔄 [Asynchronous Rollout Design](./assets/docs/asyncRL.md)
-- 🛠️ [Tool Server Design](./assets/docs/tool_server.md)
-- 🎯 [Training Guide](./assets/docs/training_guide.md)
-- 📊 [Evaluation Guide](./assets/docs/evaluation.md)
-- 🔧 [Update Verl Submodule Version](./assets/docs/update_verl.md)
-- 📈 [Existing Training Results](./assets/docs/training_results.md)
-- 🤝 [Contributing Guide](./assets/docs/contributing.md)
-
-## Core Contributors
+BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tailored to its current policy. A memory-efficient first-order approximation tracks a single retriever state as the policy changes.
 
 <table>
-<tr>
-    <td align="center">
-        <a href="https://github.com/jdf-prog">
-            <img src="https://github.com/jdf-prog.png" width="75px;" alt="Dongfu Jiang"/>
-            <br />
-            <sub><b>Dongfu Jiang</b></sub>
-        </a>
+  <tr>
+    <td width="50%" align="center" valign="middle">
+      <a href="docs/bridge-overview.png"><img src="docs/bridge-overview.png" width="100%" alt="The final answer reward trains the language model and retriever. The RAG objective also trains the retriever’s query adapter."></a>
     </td>
-    <td align="center">
-        <a href="https://github.com/Zhuofeng-Li">
-            <img src="https://github.com/Zhuofeng-Li.png" width="75px;" alt="Zhuofeng Li"/>
-            <br />
-            <sub><b>Zhuofeng Li</b></sub>
-        </a>
+    <td width="50%" align="center" valign="middle">
+      <a href="docs/bilevel-formulation.png"><img src="docs/bilevel-formulation.png" width="100%" alt="The retriever learns to favor passages that help the reasoner identify King Wu of Zhou as the founding monarch of the Zhou dynasty."></a>
     </td>
-    <td align="center">
-        <a href="https://github.com/EigenTom">
-            <img src="https://github.com/EigenTom.png" width="75px;" alt="Yi Lu"/>
-            <br />
-            <sub><b>Yi Lu</b></sub>
-        </a>
-    </td>
-    <td align="center">
-        <a href="https://github.com/cogito233">
-            <img src="https://github.com/cogito233.png" width="75px;" alt="Zhiheng Lvu"/>
-            <br />
-            <sub><b>Zhiheng Lvu</b></sub>
-        </a>
-    </td>
-    <td align="center">
-        <a href="https://github.com/erenup">
-            <img src="https://github.com/erenup.png" width="75px;" alt="Ping Nie"/>
-            <br />
-            <sub><b>Ping Nie</b></sub>
-        </a>
-    </td>
-</tr>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/bridge-overview.png"><strong>(a) BRIDGE framework.</strong></a> The same rollouts train the retriever first and the reasoner second.</td>
+    <td width="50%" valign="top"><a href="docs/bilevel-formulation.png"><strong>(b) Bilevel optimization.</strong></a> The lower-level RAG objective defines the retriever for the upper-level RL objective.</td>
+  </tr>
 </table>
 
-## Advisors
+1. **Update the retriever.** The final answer reward (RL) gives credit to evidence that enabled a successful search. The likelihood that the reasoner assigns to the reference answer given each passage (RAG) helps distinguish useful passages even when the agent answers incorrectly. A LoRA adapter updates how E5 encodes queries, so the passage vectors and FAISS index stay fixed.
+2. **Update the reasoner.** GRPO uses the final answer reward to train the language model on the reasoning, queries and answers it generated. Retrieved text is masked from this update.
 
-<table>
-<tr>
-    <td align="center">
-        <a href="https://github.com/wenhuchen">
-            <img src="https://github.com/wenhuchen.png" width="75px;" alt="Wenhu Chen"/>
-            <br />
-            <sub><b>Wenhu Chen</b></sub>
-        </a>
-    </td>
-    <td align="center">
-        <a href="https://github.com/P2333">
-            <img src="https://github.com/P2333.png" width="75px;" alt="Tianyu Pang"/>
-            <br />
-            <sub><b>Tianyu Pang</b></sub>
-        </a>
-    </td>
-    <td align="center">
-        <a href="https://github.com/duchao0726">
-            <img src="https://github.com/duchao0726.png" width="75px;" alt="Chao Du"/>
-            <br />
-            <sub><b>Chao Du</b></sub>
-        </a>
-    </td>
-</tr>
-</table>
+Compared with the two-state estimator, BRIDGE reduced mean peak memory by **49.7%** and time by **55.8%** per retriever update in the [paper’s cost comparison](https://arxiv.org/html/2609.36505v1#S2.F2). See [Algorithm 1](https://arxiv.org/html/2609.36505v1#alg1) and the [loss landscape analysis](visualization/loss_landscape/) for the update order and approximation.
 
-## Acknowledgements
+## Results
 
-We thank the following open-source projects for making verl-tool possible:
-- [VLLM](https://github.com/vllm-project/vllm) and [SGLang](https://github.com/sgl-project/sglang) for their fast LLM inference support!
-- [verl](https://github.com/volcengine/verl) for the excellent RL framework design.
-- [SearchR1](https://github.com/PeterGriffinJin/Search-R1), [RAGEN](https://github.com/RAGEN-AI/RAGEN), and [ToRL](https://github.com/GAIR-NLP/ToRL) for their early-stage exploration of tool-agent RL training.
+We train on Natural Questions (NQ) and HotpotQA and evaluate on **51,713 questions across seven open-domain benchmarks**. Scores are exact match (EM) in percent. Overall EM weights all seven datasets equally. Multi-hop EM averages HotpotQA, 2WikiMultiHopQA, MuSiQue and Bamboogle.
 
-We thank [Netmind.AI](https://www.netmind.ai/), [SeaAI Lab](https://sail.sea.com/), and [Map](https://huggingface.co/m-a-p) for GPU support!
+| BRIDGE with E5-base-v2 | Overall EM | Multi-hop EM |
+| --- | ---: | ---: |
+| Qwen2.5-3B Base | 40.3 | 31.3 |
+| Qwen2.5-3B Instruct | 41.5 | 34.5 |
+| Qwen2.5-7B Base | **48.2** | **43.2** |
 
-## Community Projects Inspired by Verl-Tool
-- [AgentFlow](https://github.com/lupantech/AgentFlow): In-the-Flow Agentic System Optimization
+These are the reported results from [Table 6](https://arxiv.org/html/2609.36505v1#A2.T6) and the [project website](https://jenniferquanxiao.github.io/BRIDGE/#results). In the [main comparison](https://arxiv.org/html/2609.36505v1#S3.T1), BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and **2.3 points with 7B Base**.
 
-## Star History
+<details>
+<summary>Exact match by dataset</summary>
 
-[![Star History Chart](https://api.star-history.com/svg?repos=TIGER-AI-Lab/verl-tool&type=Date)](https://www.star-history.com/#TIGER-AI-Lab/verl-tool&Date)
+| Qwen2.5 | NQ | TriviaQA | PopQA | HotpotQA | 2Wiki | MuSiQue | Bamboogle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3B Base | 47.3 | 63.4 | 46.0 | 40.2 | 40.1 | 14.3 | 30.4 |
+| 3B Instruct | 46.3 | 61.6 | 44.7 | 42.3 | 41.4 | 16.8 | 37.6 |
+| 7B Base | 50.1 | 66.3 | 48.4 | 48.9 | 49.9 | 22.7 | 51.2 |
 
+</details>
 
-## Badge
+## Evaluation toolkit
 
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/tiger-ai-lab-verl-tool-badge.png)](https://mseep.ai/app/tiger-ai-lab-verl-tool)
+**Did the next search find a missing piece of evidence?** [BRIDGE-Eval-Toolkit](bridge_eval/) evaluates saved trajectories from any search agent on CPU. It tracks supporting titles across turns and shows where a supporting title was returned but hidden from the agent. Optional judge prompts help distinguish missing evidence from a misleading cue that the agent adopted.
+
+Run the four synthetic examples from the repository root with Python 3.11 or later. The title metrics need only the standard library.
+
+```bash
+python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa --output results/
+```
+
+[Example notebook](bridge_eval/examples/quickstart.ipynb) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
+
+## Quick start
+
+Each [BRIDGE-3B checkpoint on Hugging Face](https://huggingface.co/quanx1808/BRIDGE-3B) pairs a fine-tuned Qwen2.5-3B-Instruct reasoner with its matching LoRA adapter for the E5-base-v2 retriever. We recommend [`main`](https://huggingface.co/quanx1808/BRIDGE-3B/tree/main) for up to two searches.
+
+### Install on one eight-GPU node
+
+Use Linux x86-64, Python 3.11, a CUDA 12.6 toolchain and eight BF16-capable NVIDIA GPUs. Plan for about 300 GB of shared assets, host RAM for the index and optimizer offload, and space for ten full checkpoints per run. A 7B run with validation outputs can exceed 1 TB.
+
+Run the following commands from the repository root.
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip wheel
+python -m pip install -r requirements.txt
+python -m pip install flash-attn==2.7.4.post1 --no-build-isolation
+python -m pip check
+python - <<'PY'
+import torch, faiss, flash_attn, vllm, verl
+assert torch.cuda.device_count() == faiss.get_num_gpus() == 8
+print("Eight GPUs visible to both PyTorch and FAISS.")
+PY
+```
+
+<details>
+<summary>Environment options and CPU tests</summary>
+
+- The [requirements](requirements.txt) pin the upstream verl revision. If [GPU FAISS](https://github.com/facebookresearch/faiss/blob/main/INSTALL.md) needs a separate environment, install CPU FAISS in the trainer environment and point `BRIDGE_RETRIEVER_PYTHON` to the interpreter with GPU FAISS, PyTorch, Transformers, PEFT, datasets, FastAPI and Uvicorn. In that setup, check PyTorch and GPU FAISS in their respective environments.
+- Set `CUDA_VISIBLE_DEVICES` to eight distinct GPU IDs to choose their order.
+- To run the CPU tests after installation, use `python -m pip install pytest` followed by `python -m pytest -q tests`.
+
+</details>
+
+### Prepare the data
+
+These examples use Qwen2.5-3B-Instruct. By default, BRIDGE downloads models, data and the search index to `./assets` and writes checkpoints, predictions and logs to `./runs`.
+
+To use your own storage, set these variables before preparing the data. For example, if you have enough space in your home directory, use the following paths. Keep the same settings in each terminal and when resuming a run.
+
+```bash
+export BRIDGE_ASSETS="$HOME/bridge/assets"
+export BRIDGE_RUNS="$HOME/bridge/runs"
+```
+
+Preview the download paths, then prepare the assets.
+
+```bash
+python scripts/prepare.py 3b-instruct --dry-run
+python scripts/prepare.py 3b-instruct
+```
+
+The [preparation script](scripts/prepare.py) downloads [pinned model and data revisions](configs/assets.json), assembles and verifies the Wikipedia corpus and E5 FAISS index, and prepares 169,615 training examples and the evaluation suite. It also writes memory-mapped passage vectors for BRIDGE. For VT-Search alone, add `--frozen-only` to skip that copy.
+
+To prepare all three models together, run `python scripts/prepare.py 3b-base 3b-instruct 7b-base`. They share the data and index.
+
+### Test training and checkpoint recovery
+
+Inspect the launch plan, train for one step, then restore the checkpoint and advance to step two. This test uses the real index, two evaluation questions per dataset and a retriever update at each step.
+
+```bash
+python scripts/train.py bridge-3b-instruct --dry-run
+python scripts/train.py bridge-3b-instruct --smoke
+python scripts/train.py bridge-3b-instruct --smoke --resume --steps 2
+python scripts/score.py --smoke "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct-smoke/validation/2.jsonl"
+```
+
+## Experiments
+
+The examples use the pretrained weights from [Qwen2.5-3B Base](https://huggingface.co/Qwen/Qwen2.5-3B), [3B Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) or [7B Base](https://huggingface.co/Qwen/Qwen2.5-7B) with [E5-base-v2](https://huggingface.co/intfloat/e5-base-v2).
+
+**BRIDGE** trains both components. **VT-Search** trains the reasoner with a frozen E5 retriever. Choose one command at a time. Each starts a fresh run from the selected Qwen2.5 weights in its own directory, separate from the smoke test.
+
+| Qwen2.5 | BRIDGE | VT-Search |
+| --- | --- | --- |
+| 3B Base | `python scripts/train.py bridge-3b-base` | `python scripts/train.py vt-search-3b-base` |
+| 3B Instruct | `python scripts/train.py bridge-3b-instruct` | `python scripts/train.py vt-search-3b-instruct` |
+| 7B Base | `python scripts/train.py bridge-7b-base` | `python scripts/train.py vt-search-7b-base` |
+
+The [launcher](scripts/train.py) starts the local services and stops them on exit. BRIDGE assigns four GPUs to the reasoner, one to retriever training and three to FAISS. VT-Search assigns four to the reasoner and four to FAISS.
+
+<details>
+<summary>Training settings</summary>
+
+For new Qwen2.5-3B-Instruct runs with up to two searches, we recommend **0.1 RL + 0.9 RAG** for the retriever loss. This matches the recommended Hugging Face checkpoint. Set `eta_rl_weight=0.1` in [scripts/train.py](scripts/train.py#L154) before training. To reproduce the paper’s retriever weighting, keep the default **0.8 RL + 0.2 RAG**.
+
+| Setting | Value |
+| --- | --- |
+| Policy training | 250 steps, 512 questions per batch, 8 rollouts per question, data seed 42 |
+| Search budget | Up to 2 searches per rollout, 3 passages shown per search |
+| Learning rates | Reasoner `1e-6`, retriever `1e-5` |
+| BRIDGE retriever | E5-base-v2 with rank-16 LoRA |
+| Evaluation | At initialization and every 25 steps, validation batch size 64 |
+
+See [Appendix B.1](https://arxiv.org/html/2609.36505v1#A2.SS1) for the training setup. The short names `3b` and `7b` select 3B Instruct and 7B Base respectively.
+
+</details>
+
+## Resume and evaluate
+
+Each run stores its launch settings in `plan.json` and `overrides.json`. Inspect progress in a second terminal with `tail -f "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/trainer.log"`.
+
+**Resume an interrupted run** by repeating its command with `--resume`. If you used `--name`, supply the same name again. The launcher restores the latest checkpoint, skips the initial evaluation and continues toward the total number of steps. A new `--steps` value includes the steps already completed.
+
+```bash
+python scripts/train.py bridge-3b-instruct --resume
+```
+
+Keep the full `theta/global_step_N/` directory. It contains the reasoner, optimizer and data-loader state. BRIDGE also needs the matching retriever adapter and optimizer in `bilevel_eta/` inside that directory.
+
+**Score saved predictions on CPU** without generating new answers.
+
+```bash
+python scripts/score.py "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/validation/"*.jsonl
+```
+
+The [scorer](scripts/score.py) takes the last complete `<answer>...</answer>`, normalizes it and checks it against all accepted answers. Missing answers score zero. It verifies the dataset counts before reporting per-dataset EM, `multi_hop` and `macro`.
+
+**Generate fresh predictions** from a saved step on eight GPUs. The launcher writes the results to a separate directory.
+
+```bash
+python scripts/train.py bridge-3b-instruct --eval-step 225
+python scripts/score.py "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/eval-step-225/validation/225.jsonl"
+```
+
+## Repository layout
+
+```text
+BRIDGE_agentRL/
+├── scripts/
+│   ├── prepare.py                # Prepare models, QA data and the FAISS index
+│   ├── train.py                  # Train, resume or evaluate either method
+│   ├── score.py                  # Compute exact match from saved predictions
+│   └── common.py                 # Model names and storage paths
+├── bridge/                       # BRIDGE and VT-Search implementation
+│   ├── trainer/                  # Coordinate reasoner and retriever updates
+│   │   ├── bilevel.py            # Joint training loop and paired checkpoints
+│   │   └── config/               # Trainer and rollout settings
+│   ├── agent_loop/               # Alternate between reasoning and search
+│   ├── tool_server/              # Handle search calls and format passages
+│   ├── retrieval/                # Run E5 and FAISS search
+│   ├── eta/                      # Train the E5 query adapter
+│   ├── rag/                      # Assign credit to retrieved passages
+│   ├── workers/                  # Run distributed training and generation
+│   └── scoring.py                # Extract and normalize answers
+├── bridge_eval/                  # Evaluate evidence and searches from saved trajectories
+├── CITATION.cff                  # Cite BRIDGE
+├── configs/assets.json           # Pin model and dataset revisions
+├── visualization/loss_landscape/ # Plot objectives from checkpoints
+├── tests/                        # Test training, retrieval and scoring
+├── docs/                         # README figures and badges
+└── requirements.txt              # Python dependencies
+```
+
+The [agent loop](bridge/agent_loop/verltool_agent_loop.py) sends each query through the [search tool](bridge/tool_server/search_retrieval.py) to the [retrieval service](bridge/retrieval/server.py). During joint training, the [bilevel trainer](bridge/trainer/bilevel.py) calls the [retriever updater](bridge/eta/updater.py), which combines the [RL and RAG losses](bridge/rag/losses.py) to train the query adapter.
 
 ## Citation
+
+If you find BRIDGE useful or use it in your research, please cite our paper.
+
 ```bibtex
-@article{jiang2025verltool,
-  title={VerlTool: Towards Holistic Agentic Reinforcement Learning with Tool Use},
-  author={Jiang, Dongfu and Lu, Yi and Li, Zhuofeng and Lyu, Zhiheng and Nie, Ping and Wang, Haozhe and Su, Alex and Chen, Hui and Zou, Kai and Du, Chao and others},
-  journal={arXiv preprint arXiv:2509.01055},
-  year={2025}
+@inproceedings{xiao2027bridge,
+  title = {{BRIDGE}: Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning},
+  author = {Quan Xiao and Mingda Liu and Gaowen Liu and Katsuki Fujisawa and Tianyi Chen},
+  booktitle = {International Conference on Learning Representations},
+  year = {2027}
 }
 ```
+
+## Acknowledgments and licenses
+
+BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). We use the public [Search-R1](https://github.com/PeterGriffinJin/Search-R1) QA and retrieval assets.
+
+See the [MIT license](LICENSE) and [Apache 2.0 license](licenses/Apache-2.0.txt) for the respective code. The pretrained models, datasets and index remain subject to their providers’ terms. The preparation script downloads these inputs separately.

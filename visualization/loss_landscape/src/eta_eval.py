@@ -7,15 +7,19 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import load_file
 
-from verl_tool.bilevel_rag.eta.doc_store import FaissDocVectorStore
-from verl_tool.bilevel_rag.eta.query_encoder import E5QueryEncoder, QueryEncoderConfig
-from verl_tool.bilevel_rag.rag.events import BilevelEvent
-from verl_tool.bilevel_rag.rag.losses import clipped_retriever_ppo_loss, clipped_retriever_ppo_topk_loss, rag_posterior_from_logps
+from bridge.eta.doc_store import FaissDocVectorStore
+from bridge.eta.query_encoder import E5QueryEncoder, QueryEncoderConfig
+from bridge.rag.events import BilevelEvent
+from bridge.rag.losses import (
+    clipped_retriever_ppo_loss,
+    clipped_retriever_ppo_topk_loss,
+    rag_posterior_from_logps,
+)
 
 
 def _peft_runtime_key(adapter_key: str) -> str:
     if adapter_key.endswith(".weight") and ".default." not in adapter_key:
-        return adapter_key[:-len(".weight")] + ".default.weight"
+        return adapter_key[: -len(".weight")] + ".default.weight"
     return adapter_key
 
 
@@ -50,7 +54,12 @@ class EtaLandscapeEvaluator:
         cfg = QueryEncoderConfig(model_path=model_path, use_fp16=use_fp16)
         self.encoder = E5QueryEncoder(cfg, trainable=True).to(self.device)
         self.encoder.eval()
-        self.doc_store = FaissDocVectorStore(index_path)
+        self.doc_store = FaissDocVectorStore(
+            index_path,
+            use_mmap=True,
+            vector_path=Path(index_path).with_name("doc_vectors.f32"),
+            corpus_path=Path(index_path).with_name("wiki-18.jsonl"),
+        )
         self.query_batch_size = int(query_batch_size)
         self.q_temperature = float(q_temperature)
         self.adapter_keys = [key for key in self.encoder.model.state_dict().keys() if "lora_" in key]
@@ -77,7 +86,9 @@ class EtaLandscapeEvaluator:
             center = center_state.get(key)
             direction = direction_state.get(key)
             if center is None or center.numel() == 1 and center.shape == torch.Size([]):
-                center = torch.zeros_like(self.encoder.model.state_dict()[key], dtype=torch.float32, device="cpu")
+                center = torch.zeros_like(
+                    self.encoder.model.state_dict()[key], dtype=torch.float32, device="cpu"
+                )
             if direction is None or direction.numel() == 1 and direction.shape == torch.Size([]):
                 direction = torch.zeros_like(center, dtype=torch.float32, device="cpu")
             state[key] = center.float() + float(beta) * direction.float()
@@ -135,7 +146,9 @@ class EtaLandscapeEvaluator:
         return [value for value in per_event if value is not None]
 
     @staticmethod
-    def flatten_event_logqs(per_event_logq: list[torch.Tensor], events: list[BilevelEvent]) -> tuple[list[str], list[int], torch.Tensor]:
+    def flatten_event_logqs(
+        per_event_logq: list[torch.Tensor], events: list[BilevelEvent]
+    ) -> tuple[list[str], list[int], torch.Tensor]:
         event_ids = []
         ranks = []
         values = []
@@ -149,17 +162,25 @@ class EtaLandscapeEvaluator:
         return event_ids, ranks, torch.stack(values) if values else torch.empty(0, device=device)
 
     @staticmethod
-    def flatten_old_logqs(per_event_logq: list[torch.Tensor], events: list[BilevelEvent], device: torch.device) -> torch.Tensor:
+    def flatten_old_logqs(
+        per_event_logq: list[torch.Tensor], events: list[BilevelEvent], device: torch.device
+    ) -> torch.Tensor:
         values = []
         for event, log_q in zip(events, per_event_logq, strict=True):
             for rank in range(len(event.faiss_indices)):
-                old = event.old_logprobs[rank] if rank < len(event.old_logprobs) else float(log_q[rank].detach().cpu())
+                old = (
+                    event.old_logprobs[rank]
+                    if rank < len(event.old_logprobs)
+                    else float(log_q[rank].detach().cpu())
+                )
                 for _gold in event.gold_answers:
                     values.append(float(old))
         return torch.tensor(values, dtype=torch.float32, device=device)
 
     @staticmethod
-    def flatten_candidates(per_event_logq: list[torch.Tensor], events: list[BilevelEvent], device: torch.device):
+    def flatten_candidates(
+        per_event_logq: list[torch.Tensor], events: list[BilevelEvent], device: torch.device
+    ):
         event_ids = []
         ranks = []
         new_values = []
@@ -171,7 +192,11 @@ class EtaLandscapeEvaluator:
                 event_ids.append(event.event_id)
                 ranks.append(rank)
                 new_values.append(log_q[rank])
-                old_values.append(event.old_logprobs[rank] if rank < len(event.old_logprobs) else float(log_q[rank].detach().cpu()))
+                old_values.append(
+                    event.old_logprobs[rank]
+                    if rank < len(event.old_logprobs)
+                    else float(log_q[rank].detach().cpu())
+                )
                 advantages.append(event.advantage)
                 weights.append(event.weight)
         return (
@@ -186,7 +211,9 @@ class EtaLandscapeEvaluator:
     @staticmethod
     def rag_event_weights(events: list[BilevelEvent], device: torch.device) -> torch.Tensor:
         weight_by_id = {event.event_id: event.weight for event in events}
-        return torch.tensor([weight_by_id[event_id] for event_id in sorted(weight_by_id)], dtype=torch.float32, device=device)
+        return torch.tensor(
+            [weight_by_id[event_id] for event_id in sorted(weight_by_id)], dtype=torch.float32, device=device
+        )
 
     def retriever_rl_loss(
         self,
@@ -226,7 +253,11 @@ class EtaLandscapeEvaluator:
         for event, log_q in zip(events, per_event_logq, strict=True):
             rank = int(event.selected_rank)
             selected_new.append(log_q[rank])
-            selected_old.append(event.old_logprobs[rank] if rank < len(event.old_logprobs) else float(log_q[rank].detach().cpu()))
+            selected_old.append(
+                event.old_logprobs[rank]
+                if rank < len(event.old_logprobs)
+                else float(log_q[rank].detach().cpu())
+            )
             advantages.append(event.advantage)
             weights.append(event.weight)
         return clipped_retriever_ppo_loss(

@@ -1,0 +1,114 @@
+{
+  "type": "object",
+  "properties": {
+    "evidence_status": {
+      "type": "string",
+      "enum": [
+        "sufficient",
+        "partial",
+        "none",
+        "uncertain"
+      ]
+    },
+    "has_answer_relevant_conflict": {
+      "type": "boolean"
+    },
+    "required_facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "missing",
+              "conflicting",
+              "uncertain"
+            ]
+          },
+          "quotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "span_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "span_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "fact",
+          "status",
+          "quotes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "conflict_quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "span_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "span_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "missing_or_uncertain_reason": {
+      "type": "string"
+    },
+    "annotation_issues": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "time_anchor_missing",
+          "inconsistent_premise",
+          "ambiguous_entity",
+          "reference_ambiguity",
+          "other"
+        ]
+      }
+    },
+    "potential_wrong_entity_quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "span_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "span_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "evidence_status",
+    "has_answer_relevant_conflict",
+    "required_facts",
+    "conflict_quotes",
+    "missing_or_uncertain_reason",
+    "annotation_issues",
+    "potential_wrong_entity_quotes"
+  ],
+  "additionalProperties": false
+}

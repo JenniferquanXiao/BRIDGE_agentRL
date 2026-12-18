@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you find BRIDGE useful in your research, please cite our paper."
+title: "BRIDGE: Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning"
+type: software
+authors: &authors
+  - family-names: Xiao
+    given-names: Quan
+  - family-names: Liu
+    given-names: Mingda
+  - family-names: Liu
+    given-names: Gaowen
+  - family-names: Fujisawa
+    given-names: Katsuki
+  - family-names: Chen
+    given-names: Tianyi
+repository-code: "https://github.com/JenniferquanXiao/BRIDGE_agentRL"
+url: "https://jenniferquanxiao.github.io/BRIDGE/"
+preferred-citation:
+  type: conference-paper
+  title: "BRIDGE: Bilevel Retrieval-Credit-Aware Agentic Reinforcement Learning"
+  authors: *authors
+  year: 2027
+  collection-title: "International Conference on Learning Representations"
+  url: "https://openreview.net/forum?id=qUEHP1ucAK"

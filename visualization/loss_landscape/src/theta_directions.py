@@ -18,7 +18,9 @@ class ThetaDirection:
     metadata: dict[str, Any]
 
 
-def _endpoint_to_center(endpoint: str, config: dict[str, Any], centers: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _endpoint_to_center(
+    endpoint: str, config: dict[str, Any], centers: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
     endpoint = endpoint.lower()
     if endpoint in {"base", "init", "initial", "initialization", "step0"}:
         if "step0" in centers:

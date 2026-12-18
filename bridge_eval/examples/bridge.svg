@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 408" width="820" height="408" role="img">
+<title>Evidence acquisition and search behavior</title>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#162940">
+<text x="26" y="35" font-size="23" font-weight="700" fill="#162940" text-anchor="start">Evidence acquisition</text>
+<text x="26" y="61" font-size="14" font-weight="400" fill="#162940" text-anchor="start">1,500 questions  ·  3 datasets  ·  Equal dataset weights</text>
+<text x="790" y="32" font-size="15" font-weight="700" fill="#235bbb" text-anchor="end">BRIDGE · 3B Instruct</text>
+<text x="270" y="92" font-size="13" font-weight="400" fill="#475f79" text-anchor="middle">0%</text>
+<path d="M270 100 V326" stroke="#dfe7ef"/>
+<text x="370" y="92" font-size="13" font-weight="400" fill="#475f79" text-anchor="middle">25%</text>
+<path d="M370 100 V326" stroke="#dfe7ef"/>
+<text x="470" y="92" font-size="13" font-weight="400" fill="#475f79" text-anchor="middle">50%</text>
+<path d="M470 100 V326" stroke="#dfe7ef"/>
+<text x="570" y="92" font-size="13" font-weight="400" fill="#475f79" text-anchor="middle">75%</text>
+<path d="M570 100 V326" stroke="#dfe7ef"/>
+<text x="670" y="92" font-size="13" font-weight="400" fill="#475f79" text-anchor="middle">100%</text>
+<path d="M670 100 V326" stroke="#dfe7ef"/>
+<text x="26" y="131" font-size="16" font-weight="400" fill="#162940" text-anchor="start">First-search Hit@3</text>
+<rect x="270" y="120" width="277.59999999999997" height="12" fill="#235bbb"/>
+<text x="792" y="131" font-size="14" font-weight="700" fill="#235bbb" text-anchor="end">69.40%</text>
+<text x="26" y="187" font-size="16" font-weight="400" fill="#162940" text-anchor="start">Any-search hit</text>
+<rect x="270" y="176" width="305.06666666666666" height="12" fill="#235bbb"/>
+<text x="792" y="187" font-size="14" font-weight="700" fill="#235bbb" text-anchor="end">76.27%</text>
+<text x="26" y="243" font-size="16" font-weight="400" fill="#162940" text-anchor="start">Complete title coverage</text>
+<rect x="270" y="232" width="133.06666666666666" height="12" fill="#235bbb"/>
+<text x="792" y="243" font-size="14" font-weight="700" fill="#235bbb" text-anchor="end">33.27%</text>
+<text x="26" y="299" font-size="16" font-weight="400" fill="#162940" text-anchor="start">New support after turn 1</text>
+<rect x="270" y="288" width="142.13333333333333" height="12" fill="#235bbb"/>
+<text x="792" y="299" font-size="14" font-weight="700" fill="#235bbb" text-anchor="end">35.53%</text>
+<text x="26" y="361" font-size="16" font-weight="700" fill="#162940" text-anchor="start">Mean searches per question</text>
+<text x="270" y="361" font-size="17" font-weight="700" fill="#235bbb" text-anchor="start">1.92</text>
+<text x="26" y="393" font-size="13" font-weight="400" fill="#475f79" text-anchor="start">Title coverage measures document relevance. Even a complete set of titles can omit a required fact.</text>
+</g></svg>

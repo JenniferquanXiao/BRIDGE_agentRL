@@ -6,8 +6,8 @@ from typing import Any
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from verl_tool.bilevel_rag.rag.events import build_likelihood_rows
-from verl_tool.bilevel_rag.rag.theta_payload import build_unpadded_theta_payload_from_rows
+from bridge.rag.events import build_likelihood_rows
+from bridge.rag.theta_payload import build_unpadded_theta_payload_from_rows
 from visualization.loss_landscape.src.audit_data import ValidationExample
 
 
@@ -61,9 +61,15 @@ class CausalLmLandscapeEvaluator:
             trust_remote_code=True,
         )
         self.model.eval()
-        self.pad_id = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.tokenizer.eos_token_id
+        self.pad_id = (
+            self.tokenizer.pad_token_id
+            if self.tokenizer.pad_token_id is not None
+            else self.tokenizer.eos_token_id
+        )
 
-    def row_logps_for_events(self, events: list[Any], *, max_length: int, micro_batch_size: int) -> tuple[torch.Tensor, dict[str, Any]]:
+    def row_logps_for_events(
+        self, events: list[Any], *, max_length: int, micro_batch_size: int
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
         rows = build_likelihood_rows(events)
         payload = build_unpadded_theta_payload_from_rows(
             tokenizer=self.tokenizer,
@@ -83,7 +89,11 @@ class CausalLmLandscapeEvaluator:
                 input_ids = input_ids.to(device)
                 attention = attention.to(device)
                 target = target.to(device)
-                logits = self.model(input_ids=input_ids, attention_mask=attention, use_cache=False).logits[:, :-1, :].float()
+                logits = (
+                    self.model(input_ids=input_ids, attention_mask=attention, use_cache=False)
+                    .logits[:, :-1, :]
+                    .float()
+                )
                 labels = input_ids[:, 1:]
                 token_logps = torch.log_softmax(logits, dim=-1).gather(-1, labels.unsqueeze(-1)).squeeze(-1)
                 mask = target[:, 1:]
@@ -91,8 +101,12 @@ class CausalLmLandscapeEvaluator:
         out = torch.cat(row_logps, dim=0) if row_logps else torch.empty(0)
         meta = {
             "rows": int(out.numel()),
-            "row_length_mean": float(torch.tensor(payload["row_lengths"], dtype=torch.float32).mean()) if payload["row_lengths"] else 0.0,
-            "truncation_frac": float(torch.tensor(payload["row_truncated"], dtype=torch.float32).mean()) if payload["row_truncated"] else 0.0,
+            "row_length_mean": float(torch.tensor(payload["row_lengths"], dtype=torch.float32).mean())
+            if payload["row_lengths"]
+            else 0.0,
+            "truncation_frac": float(torch.tensor(payload["row_truncated"], dtype=torch.float32).mean())
+            if payload["row_truncated"]
+            else 0.0,
         }
         return out, meta
 
@@ -148,12 +162,18 @@ class CausalLmLandscapeEvaluator:
                 input_ids, attention = _pad_batch(ids_rows, self.pad_id)
                 target = _target_mask(lengths, targets, input_ids.shape[1])
                 bsz = input_ids.shape[0]
-                adv = torch.tensor(encoded_advantages[cursor : cursor + bsz], dtype=torch.float32, device=device)
+                adv = torch.tensor(
+                    encoded_advantages[cursor : cursor + bsz], dtype=torch.float32, device=device
+                )
                 cursor += bsz
                 input_ids = input_ids.to(device)
                 attention = attention.to(device)
                 target = target.to(device)
-                logits = self.model(input_ids=input_ids, attention_mask=attention, use_cache=False).logits[:, :-1, :].float()
+                logits = (
+                    self.model(input_ids=input_ids, attention_mask=attention, use_cache=False)
+                    .logits[:, :-1, :]
+                    .float()
+                )
                 labels = input_ids[:, 1:]
                 token_logps = torch.log_softmax(logits, dim=-1).gather(-1, labels.unsqueeze(-1)).squeeze(-1)
                 mask = target[:, 1:]

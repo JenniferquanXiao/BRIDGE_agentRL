@@ -1,0 +1,9 @@
+{
+  "Qwen/Qwen2.5-3B": "3aab1f1954e9cc14eb9509a215f9e5ca08227a9b",
+  "Qwen/Qwen2.5-3B-Instruct": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+  "Qwen/Qwen2.5-7B": "d149729398750b98c0af14eb82c78cfe92750796",
+  "intfloat/e5-base-v2": "f52bf8ec8c7124536f0efb74aca902b2995e5bcd",
+  "PeterJinGo/nq_hotpotqa_train": "b7d80abfee334a7a91cb377544f09180d58b34f6",
+  "PeterJinGo/wiki-18-corpus": "69c1c00ffe7c5554c68d8548355cb22e46aabc51",
+  "PeterJinGo/wiki-18-e5-index": "a4d31160a035f30764604f4827cd8f1d0315eb86"
+}

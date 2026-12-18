@@ -1,59 +1,68 @@
-from __future__ import annotations
+"""Resolve the analysis from a completed BRIDGE run."""
 
+import json
+import os
 from pathlib import Path
-from typing import Any
-
-import yaml
 
 
-class PathConfigError(ValueError):
-    """Raised when a visualization config would write to an unsafe location."""
+def load_config(run):
+    root = Path(run).expanduser().resolve()
+    plan = json.loads((root / "plan.json").read_text())
+    if not plan["joint"] or plan["smoke"]:
+        raise ValueError("Select a production BRIDGE run with policy and E5 adapter checkpoints")
+    assets = Path(os.environ.get("BRIDGE_ASSETS", plan["assets"])).expanduser().resolve()
+    models = assets / "models"
+    actor = models / plan["model"].split("/")[-1]
+    retrieval = assets / "data/retrieval"
+    centers = [dict(id="step0", kind="initialization", theta_path=str(actor), eta_path="fresh_noop_adapter")]
+    for step in (100, 225):
+        centers.append(
+            dict(
+                id=f"step{step}",
+                kind="checkpoint",
+                checkpoint_path=str(root / "theta" / f"global_step_{step}"),
+            )
+        )
+    return {
+        "run": dict(
+            display_name="BRIDGE",
+            checkpoint_root=str(root / "theta"),
+            validation_dump_dir=str(root / "validation"),
+            retrieval_audit_dir=str(root / "retrieval_audit"),
+            corpus_path=str(retrieval / "wiki-18.jsonl"),
+            index_path=str(retrieval / "e5_Flat.index"),
+        ),
+        "models": dict(base_actor_model=str(actor), base_retriever_model=str(models / "e5-base-v2")),
+        "centers": centers,
+        "projection": dict(checkpoint_steps_for_trajectory=list(range(25, 251, 25))),
+        "eval": dict(
+            seed=42,
+            fixed_event_step=225,
+            fixed_validation_step=225,
+            dry_run_grid_size=11,
+            max_validation_examples=256,
+            max_retrieval_events=64,
+            theta_max_length=512,
+            theta_micro_batch_size=4,
+            eta_query_batch_size=64,
+            q_temperature=0.4,
+            posterior_temperature=0.5,
+            eta_rl_weight=0.8,
+            retrieval_use_fp16=False,
+            internal_topk=40,
+        ),
+        "storage": dict(output_root=str(root / "landscape")),
+    }
 
 
-def load_config(path: str | Path) -> dict[str, Any]:
-    config_path = Path(path)
-    with config_path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-    if not isinstance(data, dict):
-        raise PathConfigError(f"Config must be a mapping: {config_path}")
-    return data
+def output_root(config):
+    return Path(config["storage"]["output_root"])
 
 
-def output_root(config: dict[str, Any]) -> Path:
-    try:
-        raw_root = config["storage"]["output_root"]
-    except KeyError as exc:
-        raise PathConfigError("Missing storage.output_root") from exc
-    root = Path(raw_root).expanduser()
-    if not root.is_absolute():
-        raise PathConfigError(f"storage.output_root must be absolute: {root}")
-    return root
-
-
-def validate_output_root(root: Path) -> None:
-    resolved = root.resolve(strict=False)
-    if not str(resolved).startswith("/ephemeral/"):
-        raise PathConfigError(f"Large output root must be under /ephemeral: {resolved}")
-    forbidden = {Path("/tmp"), Path("/home/quan/quan/verl-tool")}
-    for base in forbidden:
-        try:
-            resolved.relative_to(base)
-        except ValueError:
-            continue
-        raise PathConfigError(f"Large output root must not be under {base}: {resolved}")
-
-
-def artifact_dirs(config: dict[str, Any]) -> dict[str, Path]:
-    root = output_root(config)
-    validate_output_root(root)
-    dirs = config.get("storage", {}).get("directories", {})
-    if not isinstance(dirs, dict):
-        raise PathConfigError("storage.directories must be a mapping")
-    return {name: root / str(relative) for name, relative in dirs.items()}
-
-
-def create_artifact_dirs(config: dict[str, Any]) -> dict[str, Path]:
-    dirs = artifact_dirs(config)
-    for path in dirs.values():
+def create_artifact_dirs(config):
+    paths = {
+        d: output_root(config) / d for d in ("directions", "eval_subsets", "surfaces", "figures", "actors")
+    }
+    for path in paths.values():
         path.mkdir(parents=True, exist_ok=True)
-    return dirs
+    return paths
