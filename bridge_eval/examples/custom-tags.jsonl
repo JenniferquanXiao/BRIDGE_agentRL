@@ -1,0 +1,2 @@
+{"key":"q1","split":"synthetic","gold":["Blue Lantern","Alder Bay"],"run":{"completion":"[LOOKUP]Blue Lantern author[/LOOKUP][HITS][PAGE]Blue Lantern[/PAGE]Its author was born in Alder Bay.[/HITS][LOOKUP]Alder Bay river[/LOOKUP][HITS][PAGE]Alder Bay[/PAGE]The Beryl River runs through the town.[/HITS][FINAL]Beryl River[/FINAL]"}}
+{"key":"q2","split":"synthetic","gold":["Sun at Noon"],"run":{"completion":"[FINAL]Ivo Chen[/FINAL]"}}

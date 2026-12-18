@@ -1,20 +1,34 @@
-# BRIDGE-Eval-Toolkit
+# BRIDGE-Eval
 
 **Did another search reveal a missing clue?** Evaluate a search agent from saved trajectories. The toolkit distinguishes what the retriever returned, what the agent could see, and which evidence it seems to have used.
 
-[Example notebook](examples/quickstart.ipynb) · [Metric definitions](#metric-definitions) · [BRIDGE reference](#bridge-reference) · [Judge protocol](#judge-protocol)
+[Input formats](#choose-an-input-format) · [Custom templates](#adapt-your-own-format) · [Metric definitions](#metric-definitions) · [BRIDGE reference](#bridge-reference) · [Judge protocol](#judge-protocol)
 
 ## Quick start
 
-Use Python 3.11+ from the repository root. The title and search metrics run offline with the standard library. You need no training environment, model weights, index or GPU.
+Use Python 3.11 or later. Core metrics and figure generation run offline on CPU using the standard library. Install from the repository root and run the sample.
 
 ```bash
-python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa --output results/
+python -m pip install ./bridge_eval
+bridge-eval --demo --output demo-results
 ```
 
-This example contains four **synthetic** questions. It yields 75% first-search Hit@3, 75% any-search hit, 50% complete title coverage and 1.25 searches per question. On question `q2`, the retriever returned the correct composer's title, but the agent saw a similarly named person's birthplace. Inspect [the records](examples/agent.jsonl) or run the [notebook](examples/quickstart.ipynb) to follow the evidence.
+The four synthetic questions give 75% first-search Hit@3, 75% any-search hit, 50% complete title coverage and 1.25 searches per question. Open `demo-results/evidence.svg` for the figure. In [example q2](examples/agent.jsonl), the retriever returns the right composer’s title, but the agent sees a different person’s birthplace.
 
-Each run writes a new or empty directory.
+If you received the private wheel, use `python -m pip install ./bridge_eval-0.2.0-py3-none-any.whl` from the folder containing it. For your own records, use the CLI or call Python directly.
+
+```bash
+bridge-eval --predictions my_agent.jsonl --dataset hotpotqa --output results
+```
+
+```python
+from bridge_eval import evaluate
+
+report, outcomes, examples = evaluate("my_agent.jsonl", dataset="hotpotqa")
+print(report["macro"])
+```
+
+The CLI writes to a new or empty output directory.
 
 | File | Contents |
 | --- | --- |
@@ -22,6 +36,84 @@ Each run writes a new or empty directory.
 | `summary.json` | Per-dataset counts, percentages, equal-weight averages and available QA groups |
 | `outcomes.jsonl` | One row per question, including newly visible supporting titles by turn |
 | `examples.jsonl` | First ten questions with missing titles, an incorrect answer, a failed call or no search. These are inspection examples, not confirmed failures. Use `--examples 0` to omit traces. |
+
+## Choose an input format
+
+Keep failed calls and direct answers. Search counts work without annotations. For title metrics, include supporting titles or supply a [separate annotation file](#separate-annotations) with matching IDs. No model or API key is required.
+
+| Your saved predictions | Option | Working example |
+| --- | --- | --- |
+| Standard BRIDGE-Eval JSON | Default | [Records](examples/agent.jsonl) |
+| Search-R1 text with search and information tags | `--format search-r1` | [Transcript](examples/search-r1.jsonl) |
+| VT-Search output with optional tool events | `--format vt-search` | [Truncated results](examples/vt-search.jsonl) |
+| A different JSON layout | `--format custom --template ...` | [Template](examples/custom.json) · [Records](examples/custom.jsonl) |
+| A different text or tag convention | `--format custom --template ...` | [Template](examples/custom-tags.json) · [Transcripts](examples/custom-tags.jsonl) |
+| Aligned BRIDGE logs with visibility metadata | `--format bridge` | [Required fields](#separate-annotations) |
+
+Run these commands from any folder after installation. The first copies the packaged examples to a new folder.
+
+```bash
+bridge-eval --write-examples --output samples
+bridge-eval --format search-r1 --predictions samples/search-r1.jsonl --dataset synthetic --output search-report
+bridge-eval --format vt-search --predictions samples/vt-search.jsonl --save-normalized --output vt-report
+```
+
+### Search-R1 and VT-Search
+
+Use `output`, `response` or `trajectory` for the generated text, excluding the input prompt. The [Search-R1 generator](https://github.com/PeterGriffinJin/Search-R1/blob/main/search_r1/llm_agent/generation.py) places numbered titles in the information block. A minimal record looks like this.
+
+```json
+{"id":"q1","output":"<search>Blue Lantern author</search><information>Doc 1(Title: Blue Lantern) Its author was born in Alder Bay.</information><answer>Mira Bell</answer>"}
+```
+
+The parser reads `<answer>` only from the final policy text. It never treats reward or F1 as a correctness label. Use `dataset`, `data_source` or `--dataset` and an `id`, `_id`, `question_id` or `qid`. Records without IDs receive local line IDs for standalone analysis. Joining annotations requires explicit IDs.
+
+**What the log can establish.** When the returned list is unavailable, the parser uses the observed headers for first-search Hit@3. This can undercount returned titles after truncation. VT-Search can also read `tool_interact_info` containing the action and `obs` for each call. It checks the query and title order, uses the full returned list for Hit@3, and counts only headers in the transcript for visibility. In the VT example, the tool returns two titles, but the second never reaches the model.
+
+Use complete search/observation pairs with up to three ranked documents. For an incomplete transcript, unrecognized failure message or different visibility convention, supply explicit structured records. For a direct answer, use the answer tags or an empty search list. Check `normalized.jsonl` before comparing methods. It may contain private question and passage text.
+
+## Adapt your own format
+
+Start with the example closest to your logs. Edit only the JSON template, leaving your predictions intact. Paths use dots to descend through nested objects. Every mapped path must exist. Remove unused mappings. Templates contain data only and run no code.
+
+### Nested JSON
+
+A record with the following fields can be scored using [custom.json](examples/custom.json).
+
+```json
+{
+  "meta": {"key": "q1", "split": "synthetic"},
+  "prompt": "Who wrote Blue Lantern?",
+  "gold": {"titles": ["Blue Lantern"]},
+  "trace": {"lookups": [
+    {"request": "Blue Lantern author", "error": false, "hits": [
+      {"page": {"name": "Blue Lantern"}, "shown": true, "snippet": "Mira Bell wrote Blue Lantern."}
+    ]}
+  ]},
+  "prediction": "Mira Bell"
+}
+```
+
+- `record` maps question-level fields, including a stable `id`. Supply the dataset inline or with `--dataset`.
+- `searches` selects the ordered array of attempts. `turn` maps fields within each attempt. `results` selects its ranked results.
+- `document` maps each result to `title`, `visible` and optional `text`. Only use literal `true` for visibility when every listed title reached the agent. Use `$` for the current object. For a list of visible title strings, use `{"title":"$", "visible":true}`.
+- For external annotations, remove the `supporting_titles` mapping and supply `--annotations`.
+
+```bash
+bridge-eval --format custom --template samples/custom.json \
+  --predictions samples/custom.jsonl --save-normalized --output custom-report
+```
+
+### Different tags
+
+For text such as `[LOOKUP]query[/LOOKUP][HITS][PAGE]Title[/PAGE]passage[/HITS][FINAL]answer[/FINAL]`, set `transcript` to the field containing the generated text. Edit the opening and closing strings in [custom-tags.json](examples/custom-tags.json). Omit `title` to keep numbered Search-R1 headers. Choose distinct markers that do not occur in the passage text.
+
+```bash
+bridge-eval --format custom --template samples/custom-tags.json \
+  --predictions samples/custom-tags.jsonl --save-normalized --output tagged-report
+```
+
+The two custom examples describe the same searches. Their per-question outcomes should match. Python callers can pass a mapping or template filename to `evaluate(path, fmt="custom", template=...)`.
 
 ## Input format
 
@@ -65,7 +157,7 @@ Join predictions and annotations by exact dataset and ID. Supply the intended ev
 | HotpotQA or 2WikiMultiHopQA | `"supporting_facts": [["Title A", 0], ["Title B", 3]]` or a `supporting_facts.title` array |
 | MuSiQue | `paragraphs` with `title` and boolean `is_supporting` |
 
-**BRIDGE runs.** The optional `--format bridge` adapter reads instrumented, aligned evaluation records with `identity`, `original_trace.tool_interact_info`, returned metadata and the actual next-generation context. It checks for complete numbered title headers. For judge export it also requires the chronological output, accepted answers and binary benchmark EM. Use standard JSONL for other logs. A training retrieval audit alone can omit zero-search examples and include internal candidates never sent to the policy. The adapter cannot recover that information from the audit.
+**BRIDGE runs.** The optional `--format bridge` adapter reads instrumented, aligned evaluation records with `identity`, `original_trace.tool_interact_info`, returned metadata and the actual next-generation context. It checks for complete numbered title headers. For judge export it also requires the chronological output, accepted answers and binary benchmark EM. Choose the adapter that matches your logs. A training retrieval audit alone can omit zero-search examples and include internal candidates never sent to the policy. The adapter cannot recover that information from the audit.
 
 ## Metric definitions
 
@@ -125,7 +217,7 @@ Supply `question`, `answers` (accepted answers), `answer` (extracted prediction 
 python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa \
     --export-judge --output judge_input/
 
-python -m pip install jsonschema
+python -m pip install "jsonschema>=4.18"
 python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa \
     --judgments bridge_eval/examples/judgments.jsonl --output judged/
 ```
@@ -144,6 +236,6 @@ The full seven-dataset report includes equal-weight averages for General QA (NQ,
 python -m unittest discover -s bridge_eval/tests
 ```
 
-The reference replay matched all four primary values per question on 1,500 BRIDGE trajectories. The adapter recreated the input hashes for 3,125 evidence judgments and 1,802 attribution judgments. Reaggregating saved judgment flags also reproduced all 14 dataset-level error ranges. The tests use synthetic examples and public summary counts. Raw research trajectories, benchmark text and private judge responses are excluded.
+Both transcript adapters matched the four saved metrics on all 1,500 annotated VT-Search questions. The Search-R1 input example is synthetic. The BRIDGE reference replay matched all four primary values per question on 1,500 BRIDGE trajectories. The adapter recreated the input hashes for 3,125 evidence judgments and 1,802 attribution judgments. Reaggregating saved judgment flags also reproduced all 14 dataset-level error ranges. The tests use synthetic examples and public summary counts. Raw research trajectories, benchmark text and private judge responses are excluded.
 
-If you use the toolkit, please cite the [BRIDGE paper](https://openreview.net/forum?id=qUEHP1ucAK). See [CITATION.cff](../CITATION.cff).
+If you use the toolkit, please cite the [BRIDGE paper](https://openreview.net/forum?id=qUEHP1ucAK).

@@ -229,15 +229,16 @@ python scripts/score.py "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/eval-step-225
 
 ## Evaluation toolkit
 
-**Did the next search find a missing piece of evidence?** [BRIDGE-Eval-Toolkit](bridge_eval/) evaluates saved trajectories from any search agent on CPU. It tracks supporting titles across turns and shows where a supporting title was returned but hidden from the agent. Optional judge prompts help distinguish missing evidence from a misleading cue that the agent adopted.
-
-Run the four synthetic examples from the repository root with Python 3.11 or later. The title metrics need only the standard library.
+**Did the next search uncover a missing clue?** [BRIDGE-Eval](bridge_eval/) measures which supporting documents a search agent finds, which ones it sees, and how often another search adds evidence. Run it on CPU with Python 3.11 or later. The core metrics and figures use only the standard library.
 
 ```bash
-python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa --output results/
+python -m pip install ./bridge_eval
+bridge-eval --demo --output demo-results
 ```
 
-[Example notebook](bridge_eval/examples/quickstart.ipynb) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
+Open **`demo-results/evidence.svg`** for the figure or **`demo-results/table.md`** for the table. To evaluate your own agent, use the [Search-R1 or VT-Search adapters](bridge_eval/#search-r1-and-vt-search), or [map your own fields and tags](bridge_eval/#adapt-your-own-format) in a JSON template. Supply matching supporting titles to measure evidence coverage.
+
+[Example figure](bridge_eval/examples/bridge.svg) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
 
 ## Repository layout
 

@@ -1,0 +1,13 @@
+{
+  "record": {
+    "id": "meta.key",
+    "dataset": "meta.split",
+    "question": "prompt",
+    "supporting_titles": "gold.titles",
+    "answer": "prediction"
+  },
+  "searches": "trace.lookups",
+  "turn": {"query": "request", "failed": "error"},
+  "results": "hits",
+  "document": {"title": "page.name", "visible": "shown", "text": "snippet"}
+}

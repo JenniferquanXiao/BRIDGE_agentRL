@@ -1,10 +1,11 @@
 """Question-level denominators and equal-weight averages across datasets."""
-from collections import defaultdict
 import hashlib
 import json
+from collections import defaultdict
 from pathlib import Path
 from statistics import fmean
 
+from .adapters import load_template
 from .evidence_coverage import question_hash, score_searches
 from .failure_analysis import flags, requests, validate
 from .inputs import records
@@ -67,14 +68,21 @@ def reference_scores():
 
 
 def evaluate(path, *, dataset=None, annotations=None, fmt="jsonl", judgments=None,
-             export=None, compare=False, example_limit=10):
+             export=None, compare=False, example_limit=10, template=None, normalized=None):
     """Score an exact split. Keep compact outcomes and a bounded set of example traces."""
+    if template is not None:
+        template = load_template(template)
     groups, fingerprints = defaultdict(list), defaultdict(list)
     seen, examples = set(), []
     judging = judgments is not None or export is not None
-    for (ds, qid), row, gold in records(path, dataset, annotations, fmt, judging):
+    for (ds, qid), row, gold in records(path, dataset, annotations, fmt, judging, template):
         try:
             scores = score_searches(row["searches"], gold)
+            if normalized is not None:
+                record = dict(row, dataset=ds, id=qid)
+                if gold and not any(k in row for k in ("supporting_titles", "supporting_facts", "paragraphs")):
+                    record["supporting_titles"] = sorted(gold)
+                normalized.write(json.dumps(record, ensure_ascii=False) + "\n")
             result = dict(dataset=ds, id=qid, **scores)
             if gold:
                 if row.get("question"):
@@ -115,6 +123,11 @@ def evaluate(path, *, dataset=None, annotations=None, fmt="jsonl", judgments=Non
     report = {"questions": len(rows), "datasets": per_dataset, "macro": overall,
               "aggregation": "Equal weight per dataset. Rates use all questions within each dataset."}
     report["qa_groups"] = qa_groups(per_dataset)
+    if fmt in ("search-r1", "vt-search", "custom"):
+        report["input_format"] = fmt
+        if fmt in ("search-r1", "vt-search") or (template and "transcript" in template):
+            report["visibility"] = ("Title visibility reconstructed from logged observations. "
+                                    "Unlogged returns cannot be recovered.")
     if compare:
         reference, scores = reference_scores()
         if set(groups) != set(reference):

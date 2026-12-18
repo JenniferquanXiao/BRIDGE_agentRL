@@ -1,0 +1,10 @@
+{
+  "record": {"id": "key", "dataset": "split", "supporting_titles": "gold"},
+  "transcript": "run.completion",
+  "tags": {
+    "search": ["[LOOKUP]", "[/LOOKUP]"],
+    "information": ["[HITS]", "[/HITS]"],
+    "title": ["[PAGE]", "[/PAGE]"],
+    "answer": ["[FINAL]", "[/FINAL]"]
+  }
+}

@@ -1,9 +1,10 @@
 """Load trajectory JSONL, with optional annotations or aligned BRIDGE traces."""
 import gzip
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 
+from .adapters import FORMATS, custom_adapter, search_record
 from .evidence_coverage import annotation_titles, title_key
 
 
@@ -83,8 +84,8 @@ def aligned(row, judging=False):
     """Read the instrumented BRIDGE evaluation format. Never infer exposure from candidates."""
     identity = row["identity"]
     trace = row["original_trace"]
-    result = dict(id=identity["question_id"], dataset=identity["dataset"],
-                  question=identity["question"], searches=[])
+    result = {"id": identity["question_id"], "dataset": identity["dataset"],
+                  "question": identity["question"], "searches": []}
     if identity["gold_support_titles"]:
         result["supporting_titles"] = identity["gold_support_titles"]
     cursor = 0
@@ -97,7 +98,7 @@ def aligned(row, judging=False):
         result["searches"].append(turn)
         if failed:
             continue
-        queries = re.findall(r"<search>(.*?)</search>", action, re.S)
+        queries = re.findall(r"<search>(.*?)</search>", action, re.DOTALL)
         meta, = event["bilevel_events"]
         if (not queries or not queries[-1].strip() or queries[-1].strip() != meta["query"]
                 or meta.get("implicit_slate") or meta["visible_topk"] != 3 or len(meta["contents"]) < 3):
@@ -120,7 +121,7 @@ def aligned(row, judging=False):
         if trace["score"] not in (0, 1):
             raise ValueError("the aligned adapter requires binary benchmark EM")
         output = trace["output"]
-        answers = re.findall(r"<answer>(.*?)</answer>", output, re.S)
+        answers = re.findall(r"<answer>(.*?)</answer>", output, re.DOTALL)
         answer = answers[-1].strip() if answers else None
         tags = max(output.count("<answer>"), output.count("</answer>"))
         result.update(answers=identity["accepted_answers"], benchmark_correct=bool(trace["score"]),
@@ -129,13 +130,26 @@ def aligned(row, judging=False):
     return result
 
 
-def records(path, default=None, annotations=None, fmt="jsonl", judging=False):
+def records(path, default=None, annotations=None, fmt="jsonl", judging=False, template=None):
+    if fmt not in FORMATS:
+        raise ValueError(f"unknown input format {fmt!r}")
+    if (fmt == "custom") != (template is not None):
+        raise ValueError("use --template and --format custom together")
+    convert = custom_adapter(template) if fmt == "custom" else None
     lookup = load_annotations(annotations, default)
     seen = set()
     for n, row in read_json(path):
         try:
             if fmt == "bridge":
                 row = aligned(row, judging)
+            elif fmt in ("search-r1", "vt-search"):
+                row = search_record(row, fmt)
+                if "id" not in row:
+                    if lookup is not None:
+                        raise ValueError("add a stable question id before joining annotations")
+                    row["id"] = f"line-{n}"
+            elif convert:
+                row = convert(row)
             k = key(row, default)
             if k in seen:
                 raise ValueError(f"duplicate prediction {k}")

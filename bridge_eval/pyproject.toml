@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bridge-eval"
+version = "0.2.0"
+description = "Evaluate evidence coverage and search behavior from agent trajectories on CPU."
+readme = "README.md"
+authors = [{name = "BRIDGE contributors"}]
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+classifiers = ["Private :: Do Not Upload"]
+dependencies = []
+
+[project.optional-dependencies]
+judge = ["jsonschema>=4.18"]
+
+[project.urls]
+Paper = "https://openreview.net/forum?id=qUEHP1ucAK"
+Homepage = "https://jenniferquanxiao.github.io/BRIDGE/"
+
+[project.scripts]
+bridge-eval = "bridge_eval.__main__:main"
+
+[tool.setuptools]
+packages = ["bridge_eval"]
+package-dir = {bridge_eval = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+bridge_eval = [
+    "cohort.csv", "reference.json", "prompts/*.txt", "prompts/*.json",
+    "examples/agent.jsonl", "examples/judgments.jsonl",
+    "examples/search-r1.jsonl", "examples/vt-search.jsonl",
+    "examples/custom.json", "examples/custom.jsonl", "examples/custom-tags.json", "examples/custom-tags.jsonl",
+    "examples/bridge.svg", "README.md",
+]
