@@ -34,11 +34,20 @@
 
 **BRIDGE jointly trains a language model (the reasoner) and a retriever as a single search agent.** The retriever learns which passages best support the reasoner at each step. The reasoner learns when to search, how to turn a new clue into a more precise query, and when it has enough evidence to answer.
 
-For example, which company’s ads featured the actor who played Daryl in *Cherokee Rose*? The first passage identifies **Norman Reedus**. An early version of the agent stops there and guesses incorrectly. After further training, the reasoner uses his name to search for his advertising work and finds **Prada**. BRIDGE gives the retriever credit for finding the first clue because it enabled the successful follow-up search. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
+<p align="center">
+  <picture>
+    <source media="(max-width: 700px)" srcset="docs/qa-stacked.png">
+    <img src="docs/qa-comparison.png" width="100%" alt="Overall and multi-hop exact match for seven methods. BRIDGE leads at both model sizes. Qwen2.5-3B Instruct scores 41.5% overall and 34.5% on multi-hop QA. Qwen2.5-7B Base scores 48.2% and 43.2%, respectively. The gray dashed line marks GPT-5.6 Luna without retrieval.">
+  </picture>
+</p>
+
+BRIDGE improves overall exact match by **7.1 points at 3B** and **2.3 points at 7B** over VT-Search. On multi-hop QA, BRIDGE leads the strongest baseline by **9.6 points at 3B** (Search-R1) and **3.4 points at 7B** (Agentic-R). [Full comparison](https://arxiv.org/html/2609.36505v1#S3.T1)
 
 ## How BRIDGE works
 
 When a search agent gets an answer wrong, the final reward alone cannot tell us whether the agent reasoned poorly or lacked evidence. Training only the language model leaves the retriever without feedback about its choices.
+
+For example, which company’s ads featured the actor who played Daryl in *Cherokee Rose*? The first passage identifies **Norman Reedus**. An early version of the agent stops there and guesses incorrectly. After further training, the reasoner uses his name to search for his advertising work and finds **Prada**. BRIDGE gives the retriever credit for finding the first clue because it enabled the successful follow-up search. [Watch the two searches](https://jenniferquanxiao.github.io/BRIDGE/#trajectory-credit-example).
 
 BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tailored to its current policy. A memory-efficient first-order approximation tracks a single retriever state as the policy changes.
 
