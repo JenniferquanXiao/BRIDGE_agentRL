@@ -285,8 +285,6 @@ If you find BRIDGE useful or use it in your research, please cite our paper.
 
 ## Acknowledgments and licenses
 
-BRIDGE and its evaluation toolkit are released under the [MIT License](LICENSE).
+BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). [Search-R1](https://github.com/PeterGriffinJin/Search-R1) provides the QA data, Wikipedia corpus and retrieval index.
 
-Code adapted from [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) retains its [original MIT notice](licenses/VerlTool-MIT.txt). Code adapted from [verl](https://github.com/verl-project/verl) retains its [Apache 2.0 license](licenses/Apache-2.0.txt).
-
-The preparation script downloads pretrained models, QA datasets and the [Search-R1](https://github.com/PeterGriffinJin/Search-R1) retrieval index separately. These assets remain subject to their providers’ terms.
+[BRIDGE and evaluation toolkit (MIT)](LICENSE) · [VerlTool (MIT)](licenses/VerlTool-MIT.txt) · [verl (Apache 2.0)](licenses/Apache-2.0.txt)
