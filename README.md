@@ -27,7 +27,7 @@
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
   <a href="#resume-and-evaluate">Resume and evaluate</a> &nbsp;·&nbsp;
-  <a href="#evaluation-toolkit">Evaluation toolkit</a> &nbsp;·&nbsp;
+  <a href="#evaluation-toolkit">BRIDGE-Eval</a> &nbsp;·&nbsp;
   <a href="#repository-layout">Repository layout</a> &nbsp;·&nbsp;
   <a href="#citation">Citation</a>
 </p>
@@ -43,7 +43,9 @@
 
 BRIDGE improves overall exact match by **7.1 points at 3B** and **2.3 points at 7B** over VT-Search. On multi-hop QA, BRIDGE leads the strongest baseline by **9.6 points at 3B** (Search-R1) and **3.4 points at 7B** (Agentic-R). [Full comparison](https://arxiv.org/html/2609.36505v1#S3.T1)
 
-## How BRIDGE works
+<a name="how-bridge-works"></a>
+
+## 🧠 How BRIDGE works
 
 When a search agent gets an answer wrong, the final reward alone cannot tell us whether the agent reasoned poorly or lacked evidence. Training only the language model leaves the retriever without feedback about its choices.
 
@@ -71,7 +73,9 @@ BRIDGE uses **bilevel optimization** to train the reasoner with a retriever tail
 
 Compared with the two-state estimator, BRIDGE reduced mean peak memory by **49.7%** and time by **55.8%** per retriever update in the [paper’s cost comparison](https://arxiv.org/html/2609.36505v1#S2.F2). See [Algorithm 1](https://arxiv.org/html/2609.36505v1#alg1) and the [loss landscape analysis](visualization/loss_landscape/) for the update order and approximation.
 
-## Results
+<a name="results"></a>
+
+## 📊 Benchmark results
 
 We train on Natural Questions (NQ) and HotpotQA and evaluate on **51,713 questions across seven open-domain benchmarks**. Scores are exact match (EM) in percent. Overall EM weights all seven datasets equally. Multi-hop EM averages HotpotQA, 2WikiMultiHopQA, MuSiQue and Bamboogle.
 
@@ -103,11 +107,15 @@ BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and
 
 </details>
 
-## Quick start
+<a name="quick-start"></a>
+
+## 🚀 Quick start
 
 Each [BRIDGE-3B checkpoint on Hugging Face](https://huggingface.co/quanx1808/BRIDGE-3B) pairs a fine-tuned Qwen2.5-3B-Instruct reasoner with its matching LoRA adapter for the E5-base-v2 retriever. We recommend [`main`](https://huggingface.co/quanx1808/BRIDGE-3B/tree/main) for up to two searches.
 
-### Install on one eight-GPU node
+<a name="install-on-one-eight-gpu-node"></a>
+
+### 1. Set up an eight-GPU node
 
 Use Linux x86-64, Python 3.11, a CUDA 12.6 toolchain and eight BF16-capable NVIDIA GPUs. Plan for about 300 GB of shared assets, host RAM for the index and optimizer offload, and space for ten full checkpoints per run. A 7B run with validation outputs can exceed 1 TB.
 
@@ -136,7 +144,9 @@ PY
 
 </details>
 
-### Prepare the data
+<a name="prepare-the-data"></a>
+
+### 2. Prepare the data
 
 These examples use Qwen2.5-3B-Instruct. By default, BRIDGE downloads models, data and the search index to `./assets` and writes checkpoints, predictions and logs to `./runs`.
 
@@ -158,7 +168,9 @@ The [preparation script](scripts/prepare.py) downloads [pinned model and data re
 
 To prepare all three models together, run `python scripts/prepare.py 3b-base 3b-instruct 7b-base`. They share the data and index.
 
-### Test training and checkpoint recovery
+<a name="test-training-and-checkpoint-recovery"></a>
+
+### 3. Test training and checkpoint recovery
 
 Inspect the launch plan, train for one step, then restore the checkpoint and advance to step two. This test uses the real index, two evaluation questions per dataset and a retriever update at each step.
 
@@ -169,7 +181,9 @@ python scripts/train.py bridge-3b-instruct --smoke --resume --steps 2
 python scripts/score.py --smoke "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct-smoke/validation/2.jsonl"
 ```
 
-## Experiments
+<a name="experiments"></a>
+
+## 🧪 Training experiments
 
 The examples use the pretrained weights from [Qwen2.5-3B Base](https://huggingface.co/Qwen/Qwen2.5-3B), [3B Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) or [7B Base](https://huggingface.co/Qwen/Qwen2.5-7B) with [E5-base-v2](https://huggingface.co/intfloat/e5-base-v2).
 
@@ -200,7 +214,9 @@ See [Appendix B.1](https://arxiv.org/html/2609.36505v1#A2.SS1) for the training 
 
 </details>
 
-## Resume and evaluate
+<a name="resume-and-evaluate"></a>
+
+## 🔄 Resume training and evaluate
 
 Each run stores its launch settings in `plan.json` and `overrides.json`. Inspect progress in a second terminal with `tail -f "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/trainer.log"`.
 
@@ -227,7 +243,9 @@ python scripts/train.py bridge-3b-instruct --eval-step 225
 python scripts/score.py "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/eval-step-225/validation/225.jsonl"
 ```
 
-## Evaluation toolkit
+<a name="evaluation-toolkit"></a>
+
+## 🔎 BRIDGE-Eval toolkit
 
 **Did the next search uncover a missing clue?** [BRIDGE-Eval](bridge_eval/) measures which supporting documents a search agent finds, which ones it sees, and how often another search adds evidence. Run it on CPU with Python 3.11 or later. The core metrics and figures use only the standard library.
 
@@ -240,7 +258,9 @@ Open **`demo-results/evidence.svg`** for the figure or **`demo-results/table.md`
 
 [Example figure](bridge_eval/examples/bridge.svg) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
 
-## Repository layout
+<a name="repository-layout"></a>
+
+## 📂 Repository layout
 
 ```text
 BRIDGE_agentRL/
@@ -271,7 +291,9 @@ BRIDGE_agentRL/
 
 The [agent loop](bridge/agent_loop/verltool_agent_loop.py) sends each query through the [search tool](bridge/tool_server/search_retrieval.py) to the [retrieval service](bridge/retrieval/server.py). During joint training, the [bilevel trainer](bridge/trainer/bilevel.py) calls the [retriever updater](bridge/eta/updater.py), which combines the [RL and RAG losses](bridge/rag/losses.py) to train the query adapter.
 
-## Citation
+<a name="citation"></a>
+
+## 📖 Citation
 
 If you find BRIDGE useful or use it in your research, please cite our paper.
 
@@ -284,7 +306,9 @@ If you find BRIDGE useful or use it in your research, please cite our paper.
 }
 ```
 
-## Acknowledgments and licenses
+<a name="acknowledgments-and-licenses"></a>
+
+## 🤝 Acknowledgments and licenses
 
 BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). [Search-R1](https://github.com/PeterGriffinJin/Search-R1) provides the QA data, Wikipedia corpus and retrieval index.
 

@@ -1,10 +1,14 @@
-# BRIDGE-Eval
+<a name="bridge-eval"></a>
+
+# 🔎 BRIDGE-Eval
 
 **Did another search reveal a missing clue?** Evaluate a search agent from saved trajectories. The toolkit distinguishes what the retriever returned, what the agent could see, and which evidence it seems to have used.
 
-[Input formats](#choose-an-input-format) · [Custom templates](#adapt-your-own-format) · [Metric definitions](#metric-definitions) · [BRIDGE reference](#bridge-reference) · [Judge protocol](#judge-protocol)
+[Quick&nbsp;start](#quick-start) · [Formats](#choose-an-input-format) · [Templates](#adapt-your-own-format) · [Metrics](#metric-definitions) · [BRIDGE&nbsp;results](#bridge-reference) · [Judge&nbsp;protocol](#judge-protocol)
 
-## Quick start
+<a name="quick-start"></a>
+
+## 🚀 Quick start
 
 Use Python 3.11 or later. Core metrics and figure generation run offline on CPU using the standard library. Install from the repository root and run the sample.
 
@@ -37,7 +41,9 @@ The CLI writes to a new or empty output directory.
 | `outcomes.jsonl` | One row per question, including newly visible supporting titles by turn |
 | `examples.jsonl` | First ten questions with missing titles, an incorrect answer, a failed call or no search. These are inspection examples, not confirmed failures. Use `--examples 0` to omit traces. |
 
-## Choose an input format
+<a name="choose-an-input-format"></a>
+
+## 🔌 Supported trajectory formats
 
 Keep failed calls and direct answers. Search counts work without annotations. For title metrics, include supporting titles or supply a [separate annotation file](#separate-annotations) with matching IDs. No model or API key is required.
 
@@ -72,7 +78,9 @@ The parser reads `<answer>` only from the final policy text. It never treats rew
 
 Use complete search/observation pairs with up to three ranked documents. For an incomplete transcript, unrecognized failure message or different visibility convention, supply explicit structured records. For a direct answer, use the answer tags or an empty search list. Check `normalized.jsonl` before comparing methods. It may contain private question and passage text.
 
-## Adapt your own format
+<a name="adapt-your-own-format"></a>
+
+## 🛠️ Custom trajectory templates
 
 Start with the example closest to your logs. Edit only the JSON template, leaving your predictions intact. Paths use dots to descend through nested objects. Every mapped path must exist. Remove unused mappings. Templates contain data only and run no code.
 
@@ -115,7 +123,9 @@ bridge-eval --format custom --template samples/custom-tags.json \
 
 The two custom examples describe the same searches. Their per-question outcomes should match. Python callers can pass a mapping or template filename to `evaluate(path, fmt="custom", template=...)`.
 
-## Input format
+<a name="input-format"></a>
+
+## 📄 Standard JSON format
 
 Supply one JSON object per question in a JSONL file, including questions with **zero** searches. The example below is expanded for readability. JSON arrays in `.json` and gzip-compressed files are also accepted.
 
@@ -159,7 +169,9 @@ Join predictions and annotations by exact dataset and ID. Supply the intended ev
 
 **BRIDGE runs.** The optional `--format bridge` adapter reads instrumented, aligned evaluation records with `identity`, `original_trace.tool_interact_info`, returned metadata and the actual next-generation context. It checks for complete numbered title headers. For judge export it also requires the chronological output, accepted answers and binary benchmark EM. Choose the adapter that matches your logs. A training retrieval audit alone can omit zero-search examples and include internal candidates never sent to the policy. The adapter cannot recover that information from the audit.
 
-## Metric definitions
+<a name="metric-definitions"></a>
+
+## 📏 Metric definitions
 
 Every percentage uses **all questions within a dataset** as its denominator. The macro average gives each dataset equal weight. A no-search question contributes zero to all three title metrics and zero turns. Title matching strips outer double quotes, decodes HTML entities, applies Unicode NFKC, treats underscores as spaces, collapses whitespace and case-folds. Duplicate titles count once. Redirects and aliases need explicit handling upstream.
 
@@ -175,7 +187,9 @@ Every percentage uses **all questions within a dataset** as its denominator. The
 
 Complete title coverage measures document relevance. Even a matching document can omit the fact needed to answer. A second search may add a fact from a previously seen title, which the new-title diagnostic will miss. No metric here establishes that another search caused an answer to improve.
 
-## BRIDGE reference
+<a name="bridge-reference"></a>
+
+## 📊 BRIDGE reference results
 
 The BRIDGE 3B Instruct policy at step 250 uses the trained E5 retriever and allows up to two searches, with three returned documents per search. The annotated sample includes 500 questions each from HotpotQA, 2WikiMultiHopQA and MuSiQue.
 
@@ -207,7 +221,9 @@ python -m bridge_eval --predictions my_agent.jsonl --annotations selected.jsonl 
 
 The comparison checks the question and title fingerprints, dataset sizes and observed search limits. It cannot infer the configured budget or verify the corpus and decoding settings. On any other split or with a different protocol, omit `--compare-bridge`. A HotpotQA-only run reports its own scores without comparing them with a three-dataset average.
 
-## Judge protocol
+<a name="judge-protocol"></a>
+
+## ⚖️ Optional judge protocol
 
 The two optional analyses use the archived [evidence](prompts/evidence.txt) and [attribution](prompts/attribution.txt) instructions. The original failure analysis covers **3,125 questions across seven datasets**, a different sample from the title comparison. The original judge was GPT-6 Luna. Record your judge, revision, decoding settings and prompt versions when reporting results.
 
@@ -230,7 +246,9 @@ The example uses [hand-written responses](examples/judgments.jsonl). For your ow
 
 The full seven-dataset report includes equal-weight averages for General QA (NQ, TriviaQA, PopQA) and Multi-hop QA (HotpotQA, 2Wiki, MuSiQue, Bamboogle). The latter includes Bamboogle even though it has fewer questions.
 
-## Validation and citation
+<a name="validation-and-citation"></a>
+
+## 📖 Validation and citation
 
 ```bash
 python -m unittest discover -s bridge_eval/tests
