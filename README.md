@@ -87,7 +87,7 @@ We train on Natural Questions (NQ) and HotpotQA and evaluate on **51,713 questio
 
 BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and **2.3 points with 7B Base**.
 
-<details open>
+<details>
 <summary><strong>Compare all methods across the seven datasets</strong></summary>
 
 ![Exact match by dataset for 12 methods at each Qwen2.5 model size and three larger reference models. BRIDGE leads on all four multi-hop datasets at both sizes.](docs/qa-by-dataset.png)
@@ -306,9 +306,7 @@ If you find BRIDGE useful or use it in your research, please cite our paper.
 }
 ```
 
-<a name="acknowledgments-and-licenses"></a>
-
-## 🤝 Acknowledgments and licenses
+## Acknowledgments and licenses
 
 BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). [Search-R1](https://github.com/PeterGriffinJin/Search-R1) provides the QA data, Wikipedia corpus and retrieval index.
 
