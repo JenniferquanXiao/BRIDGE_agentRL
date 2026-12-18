@@ -60,7 +60,7 @@ calculate_log_probs: False
 agent:
   _target_: verl.workers.config.AgentLoopConfig
   num_workers: 8
-  default_agent_loop: verltool_agent
+  default_agent_loop: search_agent
   agent_loop_config_path: null
   custom_async_server:
     _target_: verl.workers.config.CustomAsyncServerConfig

@@ -24,9 +24,10 @@
 <p align="center">
   <a href="#how-bridge-works">Method</a> &nbsp;·&nbsp;
   <a href="#results">Results</a> &nbsp;·&nbsp;
-  <a href="#evaluation-toolkit">Evaluation toolkit</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
+  <a href="#resume-and-evaluate">Resume and evaluate</a> &nbsp;·&nbsp;
+  <a href="#evaluation-toolkit">Evaluation toolkit</a> &nbsp;·&nbsp;
   <a href="#repository-layout">Repository layout</a> &nbsp;·&nbsp;
   <a href="#citation">Citation</a>
 </p>
@@ -71,10 +72,19 @@ We train on Natural Questions (NQ) and HotpotQA and evaluate on **51,713 questio
 | Qwen2.5-3B Instruct | 41.5 | 34.5 |
 | Qwen2.5-7B Base | **48.2** | **43.2** |
 
-These are the reported results from [Table 6](https://arxiv.org/html/2609.36505v1#A2.T6) and the [project website](https://jenniferquanxiao.github.io/BRIDGE/#results). In the [main comparison](https://arxiv.org/html/2609.36505v1#S3.T1), BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and **2.3 points with 7B Base**.
+BRIDGE improves overall EM over VT-Search by **7.1 points with 3B Instruct** and **2.3 points with 7B Base**.
+
+<details open>
+<summary><strong>Compare all methods across the seven datasets</strong></summary>
+
+![Exact match by dataset for 12 methods at each Qwen2.5 model size and three larger reference models. BRIDGE leads on all four multi-hop datasets at both sizes.](docs/qa-by-dataset.png)
+
+[View the full-size table](docs/qa-by-dataset.png) · [Download CSV](docs/qa-by-dataset.csv) · [Table 1 in the paper](https://arxiv.org/html/2609.36505v1#S3.T1)
+
+</details>
 
 <details>
-<summary>Exact match by dataset</summary>
+<summary>BRIDGE scores by backbone and dataset</summary>
 
 | Qwen2.5 | NQ | TriviaQA | PopQA | HotpotQA | 2Wiki | MuSiQue | Bamboogle |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -83,18 +93,6 @@ These are the reported results from [Table 6](https://arxiv.org/html/2609.36505v
 | 7B Base | 50.1 | 66.3 | 48.4 | 48.9 | 49.9 | 22.7 | 51.2 |
 
 </details>
-
-## Evaluation toolkit
-
-**Did the next search find a missing piece of evidence?** [BRIDGE-Eval-Toolkit](bridge_eval/) evaluates saved trajectories from any search agent on CPU. It tracks supporting titles across turns and shows where a supporting title was returned but hidden from the agent. Optional judge prompts help distinguish missing evidence from a misleading cue that the agent adopted.
-
-Run the four synthetic examples from the repository root with Python 3.11 or later. The title metrics need only the standard library.
-
-```bash
-python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa --output results/
-```
-
-[Example notebook](bridge_eval/examples/quickstart.ipynb) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
 
 ## Quick start
 
@@ -220,6 +218,18 @@ python scripts/train.py bridge-3b-instruct --eval-step 225
 python scripts/score.py "${BRIDGE_RUNS:-./runs}/bridge-3b-instruct/eval-step-225/validation/225.jsonl"
 ```
 
+## Evaluation toolkit
+
+**Did the next search find a missing piece of evidence?** [BRIDGE-Eval-Toolkit](bridge_eval/) evaluates saved trajectories from any search agent on CPU. It tracks supporting titles across turns and shows where a supporting title was returned but hidden from the agent. Optional judge prompts help distinguish missing evidence from a misleading cue that the agent adopted.
+
+Run the four synthetic examples from the repository root with Python 3.11 or later. The title metrics need only the standard library.
+
+```bash
+python -m bridge_eval --predictions bridge_eval/examples/agent.jsonl --dataset hotpotqa --output results/
+```
+
+[Example notebook](bridge_eval/examples/quickstart.ipynb) · [Metric definitions](bridge_eval/#metric-definitions) · [BRIDGE reference](bridge_eval/#bridge-reference)
+
 ## Repository layout
 
 ```text
@@ -266,6 +276,8 @@ If you find BRIDGE useful or use it in your research, please cite our paper.
 
 ## Acknowledgments and licenses
 
-BRIDGE builds on [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) and [verl](https://github.com/verl-project/verl). We use the public [Search-R1](https://github.com/PeterGriffinJin/Search-R1) QA and retrieval assets.
+BRIDGE and its evaluation toolkit are released under the [MIT License](LICENSE).
 
-See the [MIT license](LICENSE) and [Apache 2.0 license](licenses/Apache-2.0.txt) for the respective code. The pretrained models, datasets and index remain subject to their providers’ terms. The preparation script downloads these inputs separately.
+Code adapted from [VerlTool](https://github.com/TIGER-AI-Lab/verl-tool) retains its [original MIT notice](licenses/VerlTool-MIT.txt). Code adapted from [verl](https://github.com/verl-project/verl) retains its [Apache 2.0 license](licenses/Apache-2.0.txt).
+
+The preparation script downloads pretrained models, QA datasets and the [Search-R1](https://github.com/PeterGriffinJin/Search-R1) retrieval index separately. These assets remain subject to their providers’ terms.

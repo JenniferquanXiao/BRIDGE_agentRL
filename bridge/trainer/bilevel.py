@@ -39,7 +39,7 @@ from bridge.trainer.ppo.reward import compute_reward, compute_reward_async
 
 
 class BilevelRayPPOTrainer(AgentRayPPOTrainer):
-    """verl-tool PPO trainer plus a single LoRA eta update."""
+    """Train the BRIDGE policy and update the retriever LoRA adapter on schedule."""
 
     def _ensure_eta_manager(self) -> BilevelEtaManager:
         if not hasattr(self, "_bilevel_eta_manager"):

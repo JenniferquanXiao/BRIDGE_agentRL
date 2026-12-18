@@ -10,8 +10,7 @@ from verl.trainer.ppo.ray_trainer import (
 from verl.utils.debug import marked_timer
 
 
-##############################################################################
-#### Replace the original classes/functions with verl-tool customized ones ####
+# Use the BRIDGE agent loop, rewards, metrics and rollout server in verl.
 import verl.experimental.agent_loop
 from bridge.agent_loop import AgentLoopManager
 import verl.trainer.ppo.ray_trainer
@@ -26,7 +25,6 @@ verl.trainer.ppo.ray_trainer.compute_reward_async = compute_reward_async
 verl.trainer.ppo.ray_trainer.compute_data_metrics = compute_data_metrics
 verl.trainer.ppo.ray_trainer.process_validation_metrics = process_validation_metrics
 verl.workers.rollout.vllm_rollout.vllm_async_server.vLLMHttpServer = VerlToolvLLMHttpServer
-##############################################################################
 
 
 class AgentRayPPOTrainer(RayPPOTrainer):
